@@ -1,4 +1,4 @@
-# EyePomo（暂定名）系统设计方案
+# XG Focus 系统设计方案
 
 > 版本：v0.1 设计稿  
 > 日期：2026-06-23  
@@ -7,7 +7,7 @@
 
 ## 1. 背景与目标
 
-EyePomo 是一个轻量 Mac 菜单栏应用，核心目标是帮助用户在长时间使用电脑时规律放松眼睛，同时用番茄钟维持基本的专注节奏。
+XG Focus 是一个轻量 Mac 菜单栏应用，核心目标是帮助用户在长时间使用电脑时规律放松眼睛，同时用番茄钟维持基本的专注节奏。
 
 产品不追求成为完整生产力套件，而是解决两个高频、明确、低认知负担的问题：
 
@@ -328,7 +328,7 @@ v0.1 只做轻量统计。
 | 语言 | Swift 6 |
 | 最低系统 | macOS 13 |
 | 工程 | Xcode macOS App Target |
-| 核心逻辑 | 本地 Swift Package：EyePomoCore |
+| 核心逻辑 | 本地 Swift Package：XGFocusCore |
 | UI | SwiftUI |
 | 菜单栏 | AppKit `NSStatusItem` |
 | 弹窗 | AppKit `NSPopover` + SwiftUI |
@@ -356,10 +356,10 @@ v0.1 只做轻量统计。
 推荐工程：
 
 ```text
-EyePomo.xcodeproj
-  EyePomoApp/
+XGFocus.xcodeproj
+  XGFocusApp/
     App/
-      EyePomoApp.swift
+      XGFocusApp.swift
       AppDelegate.swift
       StatusItemController.swift
       AppCoordinator.swift
@@ -388,9 +388,9 @@ EyePomo.xcodeproj
       Info.plist
 
   Packages/
-    EyePomoCore/
+    XGFocusCore/
       Sources/
-        EyePomoCore/
+        XGFocusCore/
           Models/
             Preferences.swift
             AppState.swift
@@ -413,12 +413,12 @@ EyePomo.xcodeproj
           Journal/
             MarkdownJournalRenderer.swift
       Tests/
-        EyePomoCoreTests/
+        XGFocusCoreTests/
 ```
 
 拆分原则：
 
-- `EyePomoCore` 不导入 SwiftUI 或 AppKit。
+- `XGFocusCore` 不导入 SwiftUI 或 AppKit。
 - 状态机、统计、事件模型、Markdown 渲染尽量放到 Core。
 - App Target 负责系统 API、窗口、菜单栏、通知、文件路径。
 - 文件写入使用 actor 串行化，避免并发写坏日志。
@@ -640,7 +640,7 @@ Application Support/<bundle-id>/
 可选 AI 工作目录：
 
 ```text
-用户选择的 EyePomo Workspace/
+用户选择的 XG Focus Workspace/
   journal/
     2026-06.md
   ai-insights/
@@ -965,7 +965,7 @@ v0.1 暂不进入 Mac App Store，优先 Developer ID 分发。
 目标：菜单栏可启动，核心计时可用。
 
 - Xcode macOS App Target。
-- `EyePomoCore` 本地 Swift Package。
+- `XGFocusCore` 本地 Swift Package。
 - `NSStatusItem + NSPopover`。
 - 番茄钟状态机。
 - 眼休状态机。
