@@ -5,10 +5,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 ARTIFACT="${1:-}"
+# Keep using the existing Keychain profile across the app rename.
 NOTARY_PROFILE="${NOTARY_PROFILE:-eyepomo-notary}"
 
 if [[ -z "$ARTIFACT" ]]; then
-  echo "Usage: NOTARY_PROFILE=<keychain-profile> scripts/notarize.sh path/to/EyePomo.dmg"
+  echo "Usage: NOTARY_PROFILE=<keychain-profile> scripts/notarize.sh path/to/xg-focus-vX.Y.Z.dmg"
   exit 2
 fi
 

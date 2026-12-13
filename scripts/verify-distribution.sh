@@ -4,15 +4,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="${APP_NAME:-EyePomo}"
+APP_NAME="${APP_NAME:-XG Focus}"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build/release}"
 DMG_PATH="${1:-}"
 
 if [[ -z "$DMG_PATH" ]]; then
-  DMG_PATH="$(ls -t build/release/*.dmg 2>/dev/null | head -n 1 || true)"
+  for candidate in "$BUILD_DIR"/xg-focus-v*.dmg; do
+    if [[ -f "$candidate" && ( -z "$DMG_PATH" || "$candidate" -nt "$DMG_PATH" ) ]]; then
+      DMG_PATH="$candidate"
+    fi
+  done
 fi
 
 if [[ -z "$DMG_PATH" || ! -f "$DMG_PATH" ]]; then
-  echo "Usage: scripts/verify-distribution.sh path/to/EyePomo.dmg"
+  echo "Usage: scripts/verify-distribution.sh path/to/xg-focus-vX.Y.Z.dmg"
   exit 2
 fi
 

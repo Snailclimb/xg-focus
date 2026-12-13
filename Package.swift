@@ -3,23 +3,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "EyePomo",
+    name: "xg-focus",
     platforms: [
         .macOS(.v13)
     ],
     products: [
-        .executable(name: "EyePomo", targets: ["EyePomo"])
+        .executable(name: "XGFocus", targets: ["XGFocus"])
     ],
     dependencies: [
-        .package(path: "Packages/EyePomoCore")
+        .package(path: "Packages/XGFocusCore")
     ],
     targets: [
         .executableTarget(
-            name: "EyePomo",
-            dependencies: ["EyePomoCore"],
-            path: "EyePomoApp",
+            name: "XGFocus",
+            dependencies: ["XGFocusCore"],
+            path: "XGFocusApp",
             exclude: [
-                "EyePomo.entitlements",
+                "XGFocus.entitlements",
                 "Resources/Info.plist"
             ],
             resources: [
@@ -27,8 +27,8 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "EyePomoTests",
-            dependencies: ["EyePomo", "EyePomoCore"]
+            name: "XGFocusTests",
+            dependencies: ["XGFocus", "XGFocusCore"]
         )
     ]
 )

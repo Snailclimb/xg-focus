@@ -4,12 +4,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PROJECT="${PROJECT:-EyePomo.xcodeproj}"
-SCHEME="${SCHEME:-EyePomo}"
+PROJECT="${PROJECT:-XGFocus.xcodeproj}"
+SCHEME="${SCHEME:-XGFocus}"
 CONFIGURATION="${CONFIGURATION:-Release}"
-APP_NAME="${APP_NAME:-EyePomo}"
+APP_NAME="${APP_NAME:-XG Focus}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build/release}"
-ARCHIVE_PATH="${ARCHIVE_PATH:-$BUILD_DIR/$APP_NAME.xcarchive}"
+ARCHIVE_PATH="${ARCHIVE_PATH:-$BUILD_DIR/xg-focus.xcarchive}"
 EXPORT_PATH="${EXPORT_PATH:-$BUILD_DIR/export}"
 EXPORT_OPTIONS="$BUILD_DIR/ExportOptions.plist"
 

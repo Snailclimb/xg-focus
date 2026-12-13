@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="${APP_NAME:-EyePomo}"
+APP_NAME="${APP_NAME:-XG Focus}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build/release}"
 APP_PATH="${1:-$BUILD_DIR/export/$APP_NAME.app}"
 
@@ -17,7 +17,7 @@ fi
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist")"
-DMG_PATH="${DMG_PATH:-$BUILD_DIR/$APP_NAME-v$VERSION.dmg}"
+DMG_PATH="${DMG_PATH:-$BUILD_DIR/xg-focus-v$VERSION.dmg}"
 DMG_ROOT="$BUILD_DIR/dmg-root"
 
 rm -rf "$DMG_ROOT" "$DMG_PATH" "$DMG_PATH.sha256"
