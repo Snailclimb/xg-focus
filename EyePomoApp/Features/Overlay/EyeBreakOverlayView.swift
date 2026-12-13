@@ -4,8 +4,10 @@ import SwiftUI
 struct EyeBreakOverlayView: View {
     @ObservedObject var coordinator: AppCoordinator
     let request: OverlayRequest
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let remaining = coordinator.state.eyeBreak.remainingSeconds(at: coordinator.currentInstant)
         ZStack {
             overlayBackground
                 .ignoresSafeArea()
@@ -20,12 +22,14 @@ struct EyeBreakOverlayView: View {
                     Text(localized("该休息一下眼睛了", "Time to rest your eyes"))
                         .font(AppFont.font(28, weight: .semibold))
                         .foregroundStyle(EyePomoTheme.primaryText)
-                    Text(request.message)
+                    Text(localized(request.message, "Look at something 20 feet away"))
                         .font(AppFont.font(16, weight: .medium))
                         .foregroundStyle(EyePomoTheme.secondaryText)
-                    Text(localized("建议持续 \(request.durationSeconds) 秒", "Recommended for \(request.durationSeconds) seconds"))
-                        .font(AppFont.font(13))
-                        .foregroundStyle(EyePomoTheme.secondaryText)
+                    Text(AppState.format(seconds: remaining))
+                        .font(AppFont.font(48, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(EyePomoTheme.primaryText)
+                        .accessibilityLabel(localized("剩余 \(remaining) 秒", "\(remaining) seconds remaining"))
                 }
 
                 HStack(spacing: 10) {
@@ -38,17 +42,23 @@ struct EyeBreakOverlayView: View {
                     .buttonStyle(PrimaryPanelButtonStyle(accent: EyePomoTheme.teal))
                     .focusable(false)
 
-                    Button {
-                        coordinator.send(.snoozeEyeBreak)
-                    } label: {
-                        Label(localized("稍后", "Snooze"), systemImage: "clock.arrow.circlepath")
-                            .frame(width: 96)
+                    if coordinator.snoozeAvailability != .unavailable {
+                        let canSnooze = coordinator.snoozeAvailability == .available
+                        Button {
+                            coordinator.send(.snoozeEyeBreak)
+                        } label: {
+                            let minutes = coordinator.state.preferences.snoozeSeconds / 60
+                            Label(
+                                canSnooze ? localized("稍后 \(minutes) 分钟", "Snooze \(minutes)m") : localized("已达上限", "Snooze limit"),
+                                systemImage: "clock.arrow.circlepath"
+                            )
+                            .frame(minWidth: 96)
+                        }
+                        .buttonStyle(SecondaryPanelButtonStyle())
+                        .opacity(canSnooze ? 1 : 0.45)
+                        .disabled(!canSnooze)
+                        .focusable(false)
                     }
-                    .buttonStyle(SecondaryPanelButtonStyle())
-                    .opacity(canSnooze ? 1 : 0.45)
-                    .disabled(!canSnooze)
-                    .focusable(false)
-
                     Button {
                         coordinator.send(.skipEyeBreak)
                     } label: {
@@ -61,7 +71,7 @@ struct EyeBreakOverlayView: View {
             }
             .padding(.vertical, 34)
             .padding(.horizontal, 38)
-            .background(EyePomoTheme.cardBackground.opacity(0.94))
+            .background(EyePomoTheme.cardBackground.opacity(reduceTransparency ? 1 : 0.94))
             .clipShape(RoundedRectangle(cornerRadius: AppDensityProfile.metrics.cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: AppDensityProfile.metrics.cornerRadius, style: .continuous)
@@ -75,13 +85,9 @@ struct EyeBreakOverlayView: View {
 
     private var overlayBackground: Color {
         Color.dynamic(
-            light: Color(red: 248 / 255, green: 251 / 255, blue: 250 / 255).opacity(0.82),
-            dark: Color(red: 8 / 255, green: 13 / 255, blue: 16 / 255).opacity(0.78)
+            light: Color(red: 248 / 255, green: 251 / 255, blue: 250 / 255).opacity(reduceTransparency ? 1 : 0.82),
+            dark: Color(red: 8 / 255, green: 13 / 255, blue: 16 / 255).opacity(reduceTransparency ? 1 : 0.78)
         )
-    }
-
-    private var canSnooze: Bool {
-        coordinator.state.eyeBreak.snoozeCount < max(0, coordinator.state.preferences.maxSnoozesPerEyeBreak)
     }
 
     private func localized(_ chinese: String, _ english: String) -> String {

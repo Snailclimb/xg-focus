@@ -18,6 +18,12 @@ public struct AppInstant: Codable, Sendable, Equatable, Comparable, Hashable {
     public func seconds(until other: AppInstant) -> Int {
         Int((other.milliseconds - milliseconds) / 1_000)
     }
+
+    /// A countdown still has one second left until its actual deadline.
+    public func remainingSeconds(until end: AppInstant) -> Int {
+        guard end > self else { return 0 }
+        return Int((end.milliseconds - milliseconds - 1) / 1_000) + 1
+    }
 }
 
 public struct Deadline: Codable, Sendable, Equatable, Hashable {
@@ -32,15 +38,11 @@ public struct Deadline: Codable, Sendable, Equatable, Hashable {
     }
 
     public func remainingSeconds(at now: AppInstant) -> Int {
-        max(0, now.seconds(until: endsAt))
+        now.remainingSeconds(until: endsAt)
     }
 
     public func elapsedSeconds(at now: AppInstant) -> Int {
         min(durationSeconds, max(0, startedAt.seconds(until: now)))
-    }
-
-    public var isExpired: Bool {
-        false
     }
 
     public func hasExpired(at now: AppInstant) -> Bool {

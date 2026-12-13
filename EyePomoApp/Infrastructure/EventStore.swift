@@ -2,52 +2,103 @@ import EyePomoCore
 import Foundation
 
 actor EventStore {
+    private var snapshots: [URL: EventLogSnapshot] = [:]
+
     func append(_ event: EventEnvelope, paths: AppPaths) throws {
         try paths.ensureBaseDirectories()
+        guard try AppPaths.itemType(at: paths.logsDirectory) == .typeDirectory else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: paths.logsDirectory.path])
+        }
         let url = logURL(for: event.occurredAt, paths: paths)
         let line = try EventLogCodec.encodeLine(event) + "\n"
-        let data = Data(line.utf8)
+        var data = Data(line.utf8)
 
-        if FileManager.default.fileExists(atPath: url.path) {
-            let handle = try FileHandle(forWritingTo: url)
-            try handle.seekToEnd()
-            handle.write(data)
-            try handle.close()
-        } else {
+        guard let type = try AppPaths.itemType(at: url) else {
             try data.write(to: url, options: .atomic)
+            return
         }
+        guard type == .typeRegular else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
+        }
+
+        let handle = try FileHandle(forUpdating: url)
+        do {
+            // Leave a partial record intact, but never attach the next event to it.
+            let end = try handle.seekToEnd()
+            if end > 0 {
+                try handle.seek(toOffset: end - 1)
+                if try handle.read(upToCount: 1)?.first != 0x0A {
+                    data.insert(0x0A, at: data.startIndex)
+                }
+                try handle.seekToEnd()
+            }
+            try handle.write(contentsOf: data)
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        try handle.close()
     }
 
     func loadAllEvents(paths: AppPaths) -> EventLogDecodeResult {
-        try? paths.ensureBaseDirectories()
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: paths.logsDirectory,
-            includingPropertiesForKeys: nil
-        )) ?? []
+        var result = readLogs(paths: paths)
+        result.events.sort { $0.occurredAt < $1.occurredAt }
+        return result
+    }
+
+    // Summary builders sort their own input, after filtering in the case of WeeklyRhythm.
+    private func readLogs(paths: AppPaths) -> EventLogDecodeResult {
+        var retained: [URL: EventLogSnapshot] = [:]
+        defer { snapshots = retained }
+        guard (try? AppPaths.itemType(at: paths.logsDirectory)) == .typeDirectory,
+              let urls = try? FileManager.default.contentsOfDirectory(
+                at: paths.logsDirectory,
+                includingPropertiesForKeys: nil
+              ) else {
+            return EventLogDecodeResult(events: [], recoveredCorruptFinalLine: false, failedLineCount: 0)
+        }
 
         var events: [EventEnvelope] = []
         var recoveredCorruptFinalLine = false
         var failedLineCount = 0
 
-        for url in urls where url.pathExtension == "jsonl" {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+        let pattern = AppPaths.logFilePattern
+        let logs = urls.filter { $0.lastPathComponent.wholeMatch(of: pattern) != nil }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        // Favor recent months. Bound retained raw bytes and event buffers even for a large import.
+        var remainingBytes = 16 * 1_024 * 1_024
+        for url in logs {
+            guard (try? AppPaths.itemType(at: url)) == .typeRegular,
+                  let data = try? Data(contentsOf: url) else {
                 continue
             }
-            let result = EventLogCodec.decodeJSONLLines(text)
+            let snapshot = EventLogSnapshot(data: data, previous: snapshots.removeValue(forKey: url))
+            let result = snapshot.result
+            let cost = data.count + result.events.capacity * MemoryLayout<EventEnvelope>.stride
+            if retained.count < 12, cost > 0, cost <= remainingBytes {
+                retained[url] = snapshot
+                remainingBytes -= cost
+            }
             events.append(contentsOf: result.events)
             recoveredCorruptFinalLine = recoveredCorruptFinalLine || result.recoveredCorruptFinalLine
             failedLineCount += result.failedLineCount
         }
 
         return EventLogDecodeResult(
-            events: events.sorted { $0.occurredAt < $1.occurredAt },
+            events: events,
             recoveredCorruptFinalLine: recoveredCorruptFinalLine,
             failedLineCount: failedLineCount
         )
     }
 
-    func regenerateJournal(for day: Date, preferences: AppPreferences, calendar: Calendar, paths: AppPaths) throws -> DailySummary {
-        let decoded = loadAllEvents(paths: paths)
+    func regenerateJournal(
+        for day: Date, preferences: AppPreferences, calendar: Calendar, paths: AppPaths,
+        appending events: [EventEnvelope] = []
+    ) throws -> DailySummary {
+        for event in events {
+            try append(event, paths: paths)
+        }
+        let decoded = readLogs(paths: paths)
         let byDay = DailySummaryBuilder.buildAll(events: decoded.events, calendar: calendar)
         let dayKey = WorkHoursPolicy.dayKey(day, calendar: calendar)
         let summary = byDay[dayKey] ?? DailySummary(dayKey: dayKey)
@@ -57,7 +108,7 @@ actor EventStore {
             summaries: Self.monthSummaries(upTo: day, from: byDay, calendar: calendar),
             preferences: preferences,
             timeZoneIdentifier: calendar.timeZone.identifier,
-            recoveredCorruptFinalLine: decoded.recoveredCorruptFinalLine
+            failedLineCount: decoded.failedLineCount
         )
 
         try paths.ensureBaseDirectories()
@@ -67,13 +118,24 @@ actor EventStore {
         return summary
     }
 
+    func loadWeeklyRhythm(endingAt date: Date, calendar: Calendar, paths: AppPaths) -> WeeklyRhythm {
+        WeeklyRhythm.build(events: readLogs(paths: paths).events, endingAt: date, calendar: calendar)
+    }
+
     /// Builds daily summaries for the last `dayCount` days ending at `endDate` (inclusive),
     /// without touching journal files. Reused for trend charts in the UI.
     func loadDailySummaries(endingAt endDate: Date, dayCount: Int, calendar: Calendar, paths: AppPaths) -> [DailySummary] {
-        let decoded = loadAllEvents(paths: paths)
+        let count = max(1, dayCount)
+        var decoded = readLogs(paths: paths)
+        // A trend includes whole local days, even when a day is 23 or 25 hours long.
+        if let first = calendar.date(byAdding: .day, value: 1 - count, to: endDate),
+           let end = calendar.dateInterval(of: .day, for: endDate)?.end {
+            let start = calendar.startOfDay(for: first)
+            decoded.events.removeAll { $0.occurredAt < start || $0.occurredAt >= end }
+        }
         let byDay = DailySummaryBuilder.buildAll(events: decoded.events, calendar: calendar)
 
-        return (0..<max(1, dayCount)).reversed().map { offset in
+        return (0..<count).reversed().map { offset in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: endDate) else {
                 return DailySummary(dayKey: WorkHoursPolicy.dayKey(endDate, calendar: calendar))
             }
@@ -91,7 +153,7 @@ actor EventStore {
         let yearStart = Self.utcCalendar.date(from: DateComponents(year: year, month: 1, day: 1))!
         let nextYearStart = Self.utcCalendar.date(byAdding: .year, value: 1, to: yearStart)!
 
-        let decoded = loadAllEvents(paths: paths)
+        let decoded = readLogs(paths: paths)
         let byDay = DailySummaryBuilder.buildAll(events: decoded.events, calendar: calendar)
         return byDay.filter { entry in
             guard let date = Self.dayKeyFormatter.date(from: entry.key) else {
@@ -106,7 +168,7 @@ actor EventStore {
         let monthStart = Self.utcCalendar.date(from: DateComponents(year: year, month: month, day: 1))!
         let nextMonthStart = Self.utcCalendar.date(byAdding: .month, value: 1, to: monthStart)!
 
-        let decoded = loadAllEvents(paths: paths)
+        let decoded = readLogs(paths: paths)
         let byDay = DailySummaryBuilder.buildAll(events: decoded.events, calendar: calendar)
         return byDay.filter { entry in
             guard let date = Self.dayKeyFormatter.date(from: entry.key) else {
@@ -232,6 +294,40 @@ actor EventStore {
         let year = components.year ?? 1970
         let month = components.month ?? 1
         return paths.logsDirectory.appendingPathComponent(String(format: "events-%04d-%02d.jsonl", year, month))
+    }
+}
+
+/// Reuse only byte-identical records. File size and modification time can survive rewrites.
+struct EventLogSnapshot {
+    private let data: Data
+    let result: EventLogDecodeResult
+
+    init(
+        data: Data,
+        previous: Self?,
+        decode: (Data) -> EventLogDecodeResult = EventLogCodec.decodeJSONLLines
+    ) {
+        self.data = data
+        guard let previous, data.prefix(previous.data.count) == previous.data else {
+            result = decode(data)
+            return
+        }
+        if data.count == previous.data.count {
+            result = previous.result
+        } else if previous.data.last == 0x0A {
+            let added = decode(data.dropFirst(previous.data.count))
+            var merged = previous.result
+            // Blank lines leave the status of the last non-blank record unchanged.
+            if !added.events.isEmpty || added.failedLineCount > 0 {
+                merged.events.append(contentsOf: added.events)
+                merged.failedLineCount += added.failedLineCount
+                merged.recoveredCorruptFinalLine = added.recoveredCorruptFinalLine
+            }
+            result = merged
+        } else {
+            // An append can complete or invalidate the previous unterminated line.
+            result = decode(data)
+        }
     }
 }
 

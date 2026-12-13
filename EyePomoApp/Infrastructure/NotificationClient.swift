@@ -107,14 +107,20 @@ final class NotificationClient {
         }
     }
 
-    func deliverOverlayNotification(_ request: OverlayRequest, soundName: String? = nil) {
+    func deliverOverlayNotification(_ request: OverlayRequest, language: SettingsLanguage, soundName: String? = nil) {
         guard isAvailable else {
             return
         }
 
         let content = UNMutableNotificationContent()
-        content.title = title(for: request.kind)
-        content.body = request.message
+        let english = language == .english
+        content.title = switch request.kind {
+        case .eyeBreak: english ? "Time to rest your eyes" : "该休息眼睛了"
+        case .shortBreak: english ? "Short break" : "短休开始"
+        case .longBreak: english ? "Long break" : "长休开始"
+        }
+        let body = request.kind == .eyeBreak ? "Look at something 20 feet away" : "Take a break before you continue"
+        content.body = english ? body : request.message
         content.sound = soundName.map(notificationSound(named:))
 
         let request = UNNotificationRequest(
@@ -125,14 +131,14 @@ final class NotificationClient {
         UNUserNotificationCenter.current().add(request)
     }
 
-    func deliverPreReminderNotification(_ request: PreReminderRequest) {
+    func deliverPreReminderNotification(_ request: PreReminderRequest, language: SettingsLanguage) {
         guard isAvailable else {
             return
         }
 
         let content = UNMutableNotificationContent()
-        content.title = "眼休即将开始"
-        content.body = request.message
+        content.title = language == .english ? "Eye break coming up" : "眼休即将开始"
+        content.body = language == .english ? "Your eye break starts in \(request.leadSeconds) seconds" : request.message
         content.sound = nil
 
         let request = UNNotificationRequest(
@@ -159,17 +165,6 @@ final class NotificationClient {
             trigger: nil
         )
         UNUserNotificationCenter.current().add(request)
-    }
-
-    private func title(for kind: OverlayKind) -> String {
-        switch kind {
-        case .eyeBreak:
-            return "该休息眼睛了"
-        case .shortBreak:
-            return "短休开始"
-        case .longBreak:
-            return "长休开始"
-        }
     }
 
     private func notificationSound(named soundName: String) -> UNNotificationSound {

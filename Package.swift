@@ -25,6 +25,10 @@ let package = Package(
             resources: [
                 .process("Resources")
             ]
+        ),
+        .testTarget(
+            name: "EyePomoTests",
+            dependencies: ["EyePomo", "EyePomoCore"]
         )
     ]
 )

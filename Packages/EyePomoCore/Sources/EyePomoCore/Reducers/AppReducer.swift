@@ -36,17 +36,31 @@ public enum AppReducer {
     ) -> [AppEffect] {
         switch action {
         case .startPomodoro:
-            return startFocus(state: &state, now: now, wallDate: wallDate, calendar: calendar, source: .user)
+            guard state.canStartFocus else { return [] }
+            return startFocus(durationSeconds: state.preferences.focusDurationSeconds, state: &state, now: now, wallDate: wallDate, calendar: calendar)
+        case .startShortFocus:
+            guard state.canStartFocus else { return [] }
+            return startFocus(durationSeconds: state.shortFocusDurationSeconds, state: &state, now: now, wallDate: wallDate, calendar: calendar)
+        case .startFocusOnce(let minutes):
+            guard state.canStartFocus, AppState.focusMinuteRange.contains(minutes) else { return [] }
+            return startFocus(durationSeconds: minutes * 60, state: &state, now: now, wallDate: wallDate, calendar: calendar)
+        case .focusUntilEyeBreak:
+            guard let seconds = state.alignedFocusSeconds(at: now, wallDate: wallDate, calendar: calendar) else { return [] }
+            return startFocus(durationSeconds: seconds, state: &state, now: now, wallDate: wallDate, calendar: calendar)
         case .pausePomodoro:
             return pausePomodoro(state: &state, now: now, wallDate: wallDate, calendar: calendar)
         case .resumePomodoro:
             return resumePomodoro(state: &state, now: now, wallDate: wallDate, calendar: calendar)
         case .resetPomodoro:
+            guard state.pomodoro.runState != .idle else { return [] }
+            if state.pomodoro.isBreak, state.presentation.activeOverlay != .eyeBreak {
+                state.presentation.activeOverlay = nil
+            }
             state.pomodoro = PomodoroState(completedFocusCount: state.pomodoro.completedFocusCount)
             return [.persistState]
         case .skipPomodoroPhase:
             if state.pomodoro.phase == .focus {
-                return completeFocus(state: &state, now: now, wallDate: wallDate, calendar: calendar)
+                return startPomodoroBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar)
             }
             if state.pomodoro.isBreak {
                 return completeBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar)
@@ -55,22 +69,25 @@ public enum AppReducer {
         case .endPomodoroBreak:
             return completeBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar)
         case .requestEyeBreakNow:
+            guard state.eyeBreak.phase != .active else { return [] }
             return activateEyeBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar, trigger: "manual")
         case .completeEyeBreak:
+            guard state.eyeBreak.phase == .active, let deadline = state.eyeBreak.activeDeadline else { return [] }
             return satisfyEyeBreak(
                 state: &state,
                 now: now,
                 wallDate: wallDate,
                 calendar: calendar,
-                kind: .eyeBreakCompleted(EyeBreakPayload(durationSeconds: state.preferences.eyeBreakDurationSeconds, trigger: "manual")),
+                kind: .eyeBreakCompleted(EyeBreakPayload(durationSeconds: deadline.durationSeconds, trigger: "manual")),
                 source: .user
             )
         case .snoozeEyeBreak:
             let snooze = state.preferences.snoozeSeconds
-            guard state.eyeBreak.snoozeCount < max(0, state.preferences.maxSnoozesPerEyeBreak) else {
+            guard state.snoozeAvailability(at: wallDate, calendar: calendar) == .available else {
                 return []
             }
             state.eyeBreak.phase = .snoozed
+            state.eyeBreak.lastSuppressedAt = now
             state.eyeBreak.activeDeadline = nil
             state.eyeBreak.nextDueAt = now.adding(seconds: snooze)
             state.eyeBreak.preReminderShownForDueAt = nil
@@ -83,13 +100,9 @@ public enum AppReducer {
                 .regenerateJournal(wallDate)
             ]
         case .skipEyeBreak:
-            let duration = state.preferences.eyeBreakDurationSeconds
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            state.eyeBreak.snoozeCount = 0
-            state.presentation.activeOverlay = nil
+            guard state.eyeBreak.phase == .active, let deadline = state.eyeBreak.activeDeadline else { return [] }
+            let duration = deadline.durationSeconds
+            resetEyeBreak(state: &state, now: now)
             return [
                 .appendEvent(makeEvent(.eyeBreakSkipped(EyeBreakPayload(durationSeconds: duration, trigger: "user")), source: .user, wallDate: wallDate, calendar: calendar)),
                 .dismissOverlay,
@@ -98,42 +111,30 @@ public enum AppReducer {
             ]
         case .pauseReminders(let seconds):
             state.suppression.pauseUntil = wallDate.addingTimeInterval(TimeInterval(seconds))
-            state.presentation.activeOverlay = nil
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.nextDueAt = now.adding(seconds: seconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            return [.dismissOverlay, .persistState]
+            state.suppression.mutedForDate = nil
+            return suppressEyeBreak(state: &state, until: now.adding(seconds: seconds))
         case .muteRemindersForToday:
             state.suppression.mutedForDate = WorkHoursPolicy.dayKey(wallDate, calendar: calendar)
-            state.presentation.activeOverlay = nil
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            return [.dismissOverlay, .persistState]
+            state.suppression.pauseUntil = nil
+            return suppressEyeBreak(state: &state, until: now.adding(seconds: state.preferences.eyeBreakIntervalSeconds))
+        case .resumeReminders:
+            guard state.suppression.hasPausedReminders(at: wallDate, calendar: calendar) else { return [] }
+            state.suppression.pauseUntil = nil
+            state.suppression.mutedForDate = nil
+            resumeEyeBreakSchedule(state: &state, now: now, wallDate: wallDate, calendar: calendar)
+            return [.persistState]
         case .startPresentationMode(let seconds):
             let duration = max(60, seconds)
             state.suppression.presentationModeUntil = wallDate.addingTimeInterval(TimeInterval(duration))
-            state.presentation.activeOverlay = nil
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.nextDueAt = now.adding(seconds: duration)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            return [.dismissOverlay, .persistState]
+            return suppressEyeBreak(state: &state, until: now.adding(seconds: duration))
         case .endPresentationMode:
             state.suppression.presentationModeUntil = nil
-            if state.eyeBreak.nextDueAt == nil || (state.eyeBreak.nextDueAt.map { now >= $0 } ?? false) {
-                state.eyeBreak.nextDueAt = now.adding(seconds: min(60, state.preferences.eyeBreakIntervalSeconds))
-                state.eyeBreak.preReminderShownForDueAt = nil
-            }
+            resumeEyeBreakSchedule(state: &state, now: now, wallDate: wallDate, calendar: calendar)
             return [.persistState]
         case .previewPreferences(let preferences):
-            applyPreferences(preferences, to: &state, now: now)
-            return []
+            return applyPreferences(preferences, to: &state, now: now)
         case .commitPreferences(let preferences):
-            applyPreferences(preferences, to: &state, now: now)
-            return [
+            return applyPreferences(preferences, to: &state, now: now) + [
                 .appendEvent(makeEvent(.settingsChanged(SettingsChangedPayload(preferences: preferences)), source: .user, wallDate: wallDate, calendar: calendar)),
                 .persistState,
                 .regenerateJournal(wallDate)
@@ -153,34 +154,67 @@ public enum AppReducer {
 
         effects.append(contentsOf: maybeCompleteActiveEyeBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar))
 
+        // A delayed tick may span the entire break. Check its elapsed time before clearing it.
+        effects.append(contentsOf: maybeSatisfyEyeBreakFromPomodoroBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar))
         if state.pomodoro.runState == .running, let deadline = state.pomodoro.deadline, deadline.hasExpired(at: now) {
             if state.pomodoro.phase == .focus {
-                effects.append(contentsOf: completeFocus(state: &state, now: now, wallDate: wallDate, calendar: calendar))
+                effects.append(contentsOf: startPomodoroBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar))
             } else if state.pomodoro.isBreak {
                 effects.append(contentsOf: completeBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar))
             }
         }
 
-        effects.append(contentsOf: maybeSatisfyEyeBreakFromPomodoroBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar))
         effects.append(contentsOf: maybeShowPreReminder(state: &state, now: now, wallDate: wallDate, calendar: calendar))
         effects.append(contentsOf: maybeStartDueEyeBreak(state: &state, now: now, wallDate: wallDate, calendar: calendar))
         return effects
+    }
+
+    private static func resetEyeBreak(state: inout AppState, now: AppInstant) {
+        state.eyeBreak = EyeBreakState(
+            nextDueAt: now.adding(seconds: state.preferences.eyeBreakIntervalSeconds),
+            lastSatisfiedAt: state.eyeBreak.lastSatisfiedAt
+        )
+        state.presentation.activeOverlay = nil
+    }
+
+    private static func suppressEyeBreak(state: inout AppState, until dueAt: AppInstant) -> [AppEffect] {
+        state.eyeBreak = EyeBreakState(nextDueAt: dueAt, lastSatisfiedAt: state.eyeBreak.lastSatisfiedAt)
+        state.presentation.activeOverlay = nil
+        return [.dismissOverlay, .persistState]
+    }
+
+    private static func resumeEyeBreakSchedule(state: inout AppState, now: AppInstant, wallDate: Date, calendar: Calendar) {
+        guard !state.suppression.isAutomaticReminderSuppressed(at: wallDate, calendar: calendar),
+              state.eyeBreak.phase == .scheduled else { return }
+        state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
+        state.eyeBreak.preReminderShownForDueAt = nil
     }
 
     private static func applyPreferences(
         _ preferences: AppPreferences,
         to state: inout AppState,
         now: AppInstant
-    ) {
-        let oldDueAt = state.eyeBreak.nextDueAt
+    ) -> [AppEffect] {
+        let old = state.preferences
         state.preferences = preferences
         state.interruptionPolicy.snoozeSeconds = preferences.snoozeSeconds
-        if state.eyeBreak.nextDueAt == nil {
-            state.eyeBreak.nextDueAt = now.adding(seconds: preferences.eyeBreakIntervalSeconds)
+
+        if old.eyeBreakEnabled && !preferences.eyeBreakEnabled {
+            resetEyeBreak(state: &state, now: now)
+            return [.dismissOverlay]
         }
-        if oldDueAt != state.eyeBreak.nextDueAt {
-            state.eyeBreak.preReminderShownForDueAt = nil
+        if state.eyeBreak.phase == .active {
+            return old.eyeBreakOverlayEnabled && !preferences.eyeBreakOverlayEnabled ? [.dismissOverlay] : []
         }
+        let intervalChanged = old.eyeBreakIntervalSeconds != preferences.eyeBreakIntervalSeconds
+        let regularSchedule = state.eyeBreak.phase == .scheduled || state.eyeBreak.phase == .suppressed
+        if old.eyeBreakEnabled != preferences.eyeBreakEnabled || state.eyeBreak.nextDueAt == nil || (intervalChanged && regularSchedule) {
+            state.eyeBreak = EyeBreakState(
+                nextDueAt: now.adding(seconds: preferences.eyeBreakIntervalSeconds),
+                lastSatisfiedAt: state.eyeBreak.lastSatisfiedAt
+            )
+        }
+        return []
     }
 
     private static func reducePresence(
@@ -193,12 +227,7 @@ public enum AppReducer {
         switch event {
         case .sleepStarted:
             state.presence.isScreenAwake = false
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            state.eyeBreak.snoozeCount = 0
-            state.presentation.activeOverlay = nil
+            resetEyeBreak(state: &state, now: now)
             return [
                 .appendEvent(makeEvent(.sleepStarted(SystemPayload(detail: "system sleep")), source: .system, wallDate: wallDate, calendar: calendar)),
                 .dismissOverlay,
@@ -206,12 +235,7 @@ public enum AppReducer {
             ]
         case .wakeDetected:
             state.presence.isScreenAwake = true
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            state.eyeBreak.snoozeCount = 0
-            state.presentation.activeOverlay = nil
+            resetEyeBreak(state: &state, now: now)
             return [
                 .appendEvent(makeEvent(.wakeDetected(SystemPayload(detail: "system wake")), source: .system, wallDate: wallDate, calendar: calendar)),
                 .dismissOverlay,
@@ -219,12 +243,7 @@ public enum AppReducer {
             ]
         case .screenLocked:
             state.presence.isSessionActive = false
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            state.eyeBreak.snoozeCount = 0
-            state.presentation.activeOverlay = nil
+            resetEyeBreak(state: &state, now: now)
             return [
                 .appendEvent(makeEvent(.screenLocked(SystemPayload(detail: "screen locked")), source: .system, wallDate: wallDate, calendar: calendar)),
                 .dismissOverlay,
@@ -232,45 +251,31 @@ public enum AppReducer {
             ]
         case .screenUnlocked:
             state.presence.isSessionActive = true
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            state.eyeBreak.snoozeCount = 0
-            state.presentation.activeOverlay = nil
+            resetEyeBreak(state: &state, now: now)
             return [
                 .appendEvent(makeEvent(.screenUnlocked(SystemPayload(detail: "screen unlocked")), source: .system, wallDate: wallDate, calendar: calendar)),
                 .dismissOverlay,
                 .persistState
             ]
         case .idleThresholdReached(let idleSeconds):
+            guard !state.presence.isInputIdle, idleSeconds >= state.preferences.idleThresholdSeconds else { return [] }
             state.presence.isInputIdle = true
             state.presence.lastInputIdleSeconds = idleSeconds
-            if idleSeconds >= state.preferences.idleThresholdSeconds {
-                return inferRest(
-                    state: &state,
-                    now: now,
-                    wallDate: wallDate,
-                    calendar: calendar,
-                    idleSeconds: idleSeconds,
-                    reason: "inputIdle"
-                )
-            }
-            return []
+            return inferRest(
+                state: &state,
+                now: now,
+                wallDate: wallDate,
+                calendar: calendar,
+                idleSeconds: idleSeconds,
+                reason: "inputIdle"
+            )
         case .userReturned(let idleSeconds):
+            guard state.presence.isInputIdle else { return [] }
             state.presence.isInputIdle = false
             state.presence.lastInputIdleSeconds = idleSeconds
-            if idleSeconds >= state.preferences.idleThresholdSeconds {
-                return inferRest(
-                    state: &state,
-                    now: now,
-                    wallDate: wallDate,
-                    calendar: calendar,
-                    idleSeconds: idleSeconds,
-                    reason: "userReturned"
-                )
-            }
-            return []
+            // The threshold crossing already logged this absence.
+            resumeEyeBreakSchedule(state: &state, now: now, wallDate: wallDate, calendar: calendar)
+            return [.persistState]
         }
     }
 
@@ -296,10 +301,10 @@ public enum AppReducer {
             state.eyeBreak.preReminderShownForDueAt = nil
             return [.dismissOverlay, .persistState]
         case .screensChanged:
-            if let activeOverlay = state.presentation.activeOverlay {
+            if state.eyeBreak.phase == .active {
                 return [
                     .showOverlay(OverlayRequest(
-                        kind: activeOverlay,
+                        kind: .eyeBreak,
                         durationSeconds: state.eyeBreak.remainingSeconds(at: now),
                         message: "看向 6 米外"
                     ))
@@ -316,21 +321,23 @@ public enum AppReducer {
     }
 
     private static func startFocus(
+        durationSeconds: Int,
         state: inout AppState,
         now: AppInstant,
         wallDate: Date,
-        calendar: Calendar,
-        source: EventSource
+        calendar: Calendar
     ) -> [AppEffect] {
         let sessionID = UUID()
         state.pomodoro.phase = .focus
         state.pomodoro.runState = .running
-        state.pomodoro.deadline = Deadline(startedAt: now, durationSeconds: state.preferences.focusDurationSeconds)
+        state.pomodoro.deadline = Deadline(startedAt: now, durationSeconds: durationSeconds)
         state.pomodoro.remainingWhenPausedSeconds = nil
         state.pomodoro.currentSessionID = sessionID
+        state.pomodoro.phaseDurationSeconds = durationSeconds
 
+        let payload = FocusPayload(durationSeconds: durationSeconds, sessionID: sessionID)
         return [
-            .appendEvent(makeEvent(.pomodoroStarted(FocusPayload(durationSeconds: state.preferences.focusDurationSeconds, sessionID: sessionID)), source: source, wallDate: wallDate, calendar: calendar)),
+            .appendEvent(makeEvent(.pomodoroStarted(payload), source: .user, wallDate: wallDate, calendar: calendar)),
             .persistState,
             .regenerateJournal(wallDate)
         ]
@@ -367,7 +374,7 @@ public enum AppReducer {
         guard state.pomodoro.runState == .paused else {
             return []
         }
-        let remaining = max(1, state.pomodoro.remainingWhenPausedSeconds ?? state.preferences.focusDurationSeconds)
+        let remaining = max(1, state.pomodoro.remainingWhenPausedSeconds ?? state.pomodoro.duration(using: state.preferences))
         state.pomodoro.runState = .running
         state.pomodoro.deadline = Deadline(startedAt: now, durationSeconds: remaining)
         state.pomodoro.remainingWhenPausedSeconds = nil
@@ -380,30 +387,44 @@ public enum AppReducer {
         ]
     }
 
-    private static func completeFocus(
+    private static func startPomodoroBreak(
         state: inout AppState,
         now: AppInstant,
         wallDate: Date,
         calendar: Calendar
     ) -> [AppEffect] {
         let sessionID = state.pomodoro.currentSessionID ?? UUID()
-        state.pomodoro.completedFocusCount += 1
-        let nextBreak: PomodoroPhase = state.pomodoro.completedFocusCount % max(1, state.preferences.longBreakEvery) == 0 ? .longBreak : .shortBreak
-        let breakDuration = nextBreak == .longBreak ? state.preferences.longBreakDurationSeconds : state.preferences.shortBreakDurationSeconds
+        let duration = state.pomodoro.duration(using: state.preferences)
+        let completed = state.pomodoro.deadline?.hasExpired(at: now) == true
+        let focusEvent: EventKind
+        if completed {
+            state.pomodoro.completedFocusCount += 1
+            focusEvent = .pomodoroFocusCompleted(FocusPayload(durationSeconds: duration, sessionID: sessionID))
+        } else {
+            let elapsed = max(0, duration - state.pomodoro.remainingSeconds(at: now))
+            focusEvent = .pomodoroFocusSkipped(FocusPayload(durationSeconds: elapsed, sessionID: sessionID))
+        }
+        let longBreak = completed && state.pomodoro.completedFocusCount % max(1, state.preferences.longBreakEvery) == 0
+        let nextBreak: PomodoroPhase = longBreak ? .longBreak : .shortBreak
+        let breakDuration = longBreak ? state.preferences.longBreakDurationSeconds : state.preferences.shortBreakDurationSeconds
+        let source: EventSource = completed ? .system : .user
 
         state.pomodoro.phase = nextBreak
         state.pomodoro.runState = .running
         state.pomodoro.deadline = Deadline(startedAt: now, durationSeconds: breakDuration)
+        state.pomodoro.phaseDurationSeconds = breakDuration
         state.pomodoro.remainingWhenPausedSeconds = nil
-        state.presentation.activeOverlay = nextBreak == .longBreak ? .longBreak : .shortBreak
 
-        return [
-            .appendEvent(makeEvent(.pomodoroFocusCompleted(FocusPayload(durationSeconds: state.preferences.focusDurationSeconds, sessionID: sessionID)), source: .system, wallDate: wallDate, calendar: calendar)),
-            .appendEvent(makeEvent(.pomodoroBreakStarted(BreakPayload(phase: nextBreak, durationSeconds: breakDuration, sessionID: sessionID)), source: .system, wallDate: wallDate, calendar: calendar)),
-            .showOverlay(OverlayRequest(kind: nextBreak == .longBreak ? .longBreak : .shortBreak, durationSeconds: breakDuration, message: "休息完成后再继续")),
-            .persistState,
-            .regenerateJournal(wallDate)
+        var effects: [AppEffect] = [
+            .appendEvent(makeEvent(focusEvent, source: source, wallDate: wallDate, calendar: calendar)),
+            .appendEvent(makeEvent(.pomodoroBreakStarted(BreakPayload(phase: nextBreak, durationSeconds: breakDuration, sessionID: sessionID)), source: source, wallDate: wallDate, calendar: calendar))
         ]
+        if state.eyeBreak.phase != .active {
+            let kind: OverlayKind = longBreak ? .longBreak : .shortBreak
+            state.presentation.activeOverlay = kind
+            effects.append(.showOverlay(OverlayRequest(kind: kind, durationSeconds: breakDuration, message: "休息完成后再继续")))
+        }
+        return effects + [.persistState, .regenerateJournal(wallDate)]
     }
 
     private static func completeBreak(
@@ -417,18 +438,14 @@ public enum AppReducer {
         }
         let phase = state.pomodoro.phase
         let sessionID = state.pomodoro.currentSessionID
-        let duration = phase == .longBreak ? state.preferences.longBreakDurationSeconds : state.preferences.shortBreakDurationSeconds
-
-        state.pomodoro.phase = .idle
-        state.pomodoro.runState = .idle
-        state.pomodoro.deadline = nil
-        state.pomodoro.remainingWhenPausedSeconds = nil
-        state.pomodoro.currentSessionID = nil
-        state.presentation.activeOverlay = nil
-
+        let duration = max(0, state.pomodoro.duration(using: state.preferences) - state.pomodoro.remainingSeconds(at: now))
+        let source: EventSource = state.pomodoro.deadline?.hasExpired(at: now) == true ? .system : .user
+        state.pomodoro = PomodoroState(completedFocusCount: state.pomodoro.completedFocusCount)
+        if state.presentation.activeOverlay != .eyeBreak {
+            state.presentation.activeOverlay = nil
+        }
         return [
-            .appendEvent(makeEvent(.pomodoroBreakCompleted(BreakPayload(phase: phase, durationSeconds: duration, sessionID: sessionID)), source: .system, wallDate: wallDate, calendar: calendar)),
-            .dismissOverlay,
+            .appendEvent(makeEvent(.pomodoroBreakCompleted(BreakPayload(phase: phase, durationSeconds: duration, sessionID: sessionID)), source: source, wallDate: wallDate, calendar: calendar)),
             .persistState,
             .regenerateJournal(wallDate)
         ]
@@ -440,7 +457,7 @@ public enum AppReducer {
         wallDate: Date,
         calendar: Calendar
     ) -> [AppEffect] {
-        guard state.preferences.eyeBreakEnabled else {
+        guard state.preferences.eyeBreakEnabled, !state.pomodoro.isRunningBreak else {
             return []
         }
         guard state.eyeBreak.phase != .active else {
@@ -477,6 +494,7 @@ public enum AppReducer {
            state.eyeBreak.snoozeCount < max(0, state.preferences.maxSnoozesPerEyeBreak) {
             let delay = min(max(60, state.preferences.snoozeSeconds), state.preferences.eyeBreakIntervalSeconds)
             state.eyeBreak.phase = .snoozed
+            state.eyeBreak.lastSuppressedAt = now
             state.eyeBreak.nextDueAt = now.adding(seconds: delay)
             state.eyeBreak.preReminderShownForDueAt = nil
             state.eyeBreak.snoozeCount += 1
@@ -485,10 +503,6 @@ public enum AppReducer {
                 .persistState,
                 .regenerateJournal(wallDate)
             ]
-        }
-
-        if state.pomodoro.isBreak {
-            return []
         }
 
         if state.pomodoro.phase == .focus && state.pomodoro.runState == .running {
@@ -510,7 +524,7 @@ public enum AppReducer {
         wallDate: Date,
         calendar: Calendar
     ) -> [AppEffect] {
-        guard state.preferences.eyeBreakEnabled, state.preferences.preReminderEnabled else {
+        guard state.preferences.eyeBreakEnabled, state.preferences.preReminderEnabled, !state.pomodoro.isRunningBreak else {
             return []
         }
         guard state.eyeBreak.phase == .scheduled || state.eyeBreak.phase == .snoozed else {
@@ -535,7 +549,7 @@ public enum AppReducer {
             return []
         }
 
-        let remaining = now.seconds(until: dueAt)
+        let remaining = now.remainingSeconds(until: dueAt)
         let lead = max(10, min(30, state.preferences.preReminderLeadSeconds))
         guard remaining > 0, remaining <= lead else {
             return []
@@ -546,7 +560,7 @@ public enum AppReducer {
 
         if state.pomodoro.phase == .focus,
            state.pomodoro.runState == .running,
-           state.pomodoro.remainingSeconds(at: now) <= state.interruptionPolicy.mergeWindowSeconds {
+           state.pomodoro.remainingSeconds(at: dueAt) <= state.interruptionPolicy.mergeWindowSeconds {
             return []
         }
 
@@ -608,19 +622,26 @@ public enum AppReducer {
         wallDate: Date,
         calendar: Calendar
     ) -> [AppEffect] {
-        guard state.interruptionPolicy.pomodoroBreakSatisfiesEyeBreak else {
+        guard state.preferences.eyeBreakEnabled, state.interruptionPolicy.pomodoroBreakSatisfiesEyeBreak else {
             return []
         }
-        guard state.pomodoro.isBreak, state.pomodoro.runState == .running, let deadline = state.pomodoro.deadline else {
+        guard state.pomodoro.isRunningBreak, let deadline = state.pomodoro.deadline else {
             return []
         }
         guard deadline.elapsedSeconds(at: now) >= state.preferences.eyeBreakDurationSeconds else {
             return []
         }
-        guard state.eyeBreak.phase == .deferredToPomodoroBreak || (state.eyeBreak.nextDueAt.map { now >= $0 } ?? false) else {
+        let expiredDuringBreak = state.eyeBreak.nextDueAt.map { $0 <= min(now, deadline.endsAt) } ?? false
+        guard state.eyeBreak.phase == .deferredToPomodoroBreak || expiredDuringBreak else {
             return []
         }
 
+        if let satisfied = state.eyeBreak.lastSatisfiedAt, satisfied >= deadline.startedAt {
+            // A long break can span multiple reminder intervals, but counts as one rest.
+            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
+            state.eyeBreak.preReminderShownForDueAt = nil
+            return [.persistState]
+        }
         return inferRest(
             state: &state,
             now: now,
@@ -639,13 +660,8 @@ public enum AppReducer {
         kind: EventKind,
         source: EventSource
     ) -> [AppEffect] {
-        state.eyeBreak.phase = .scheduled
-        state.eyeBreak.activeDeadline = nil
+        resetEyeBreak(state: &state, now: now)
         state.eyeBreak.lastSatisfiedAt = now
-        state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-        state.eyeBreak.preReminderShownForDueAt = nil
-        state.eyeBreak.snoozeCount = 0
-        state.presentation.activeOverlay = nil
 
         return [
             .appendEvent(makeEvent(kind, source: source, wallDate: wallDate, calendar: calendar)),
@@ -663,20 +679,11 @@ public enum AppReducer {
         idleSeconds: Int,
         reason: String
     ) -> [AppEffect] {
-        state.eyeBreak.phase = .scheduled
-        state.eyeBreak.activeDeadline = nil
-        state.eyeBreak.lastSatisfiedAt = now
-        state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-        state.eyeBreak.preReminderShownForDueAt = nil
-        state.eyeBreak.snoozeCount = 0
-        state.presentation.activeOverlay = nil
-
-        return [
-            .appendEvent(makeEvent(.inferredRest(InferredRestPayload(idleSeconds: idleSeconds, reason: reason)), source: .system, wallDate: wallDate, calendar: calendar)),
-            .dismissOverlay,
-            .persistState,
-            .regenerateJournal(wallDate)
-        ]
+        satisfyEyeBreak(
+            state: &state, now: now, wallDate: wallDate, calendar: calendar,
+            kind: .inferredRest(InferredRestPayload(idleSeconds: idleSeconds, reason: reason)),
+            source: .system
+        )
     }
 
     private static func makeEvent(

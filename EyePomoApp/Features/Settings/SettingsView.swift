@@ -5,11 +5,34 @@ struct SettingsView: View {
     @ObservedObject var coordinator: AppCoordinator
     @State private var selectedTab: SettingsTab = .eye
     @State private var isRefreshingJournal = false
-    @State private var trendSummaries: [DailySummary] = []
+    // Key results by the source and the selected period. A late response from a
+    // previous month or data folder must never appear under the new title.
+    private struct DataSource: Equatable {
+        let directory: String
+        let timeZone: TimeZone
+        let today: DailySummary
+    }
+    private struct Period: Equatable {
+        let source: DataSource
+        let scope: DataScope
+        let year: Int
+        let month: Int
+    }
+    @State private var trend: (DataSource, [DailySummary])?
     @State private var dataScope: DataScope = .today
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
-    @State private var scopeSummaries: [String: DailySummary] = [:]
+    @State private var loadedPeriod: (Period, [String: DailySummary])?
+
+    private var source: DataSource {
+        DataSource(directory: coordinator.dataDirectoryPath, timeZone: .current, today: coordinator.todaySummary)
+    }
+    private var period: Period {
+        Period(source: source, scope: dataScope, year: selectedYear, month: selectedMonth)
+    }
+    private var trendSummaries: [DailySummary] { trend?.0 == source ? trend?.1 ?? [] : [] }
+    private var scopeSummaries: [String: DailySummary] { loadedPeriod?.0 == period ? loadedPeriod?.1 ?? [:] : [:] }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -40,60 +63,6 @@ struct SettingsView: View {
         .font(AppFont.font(13))
         .foregroundStyle(SettingsStyle.primaryText)
         .preferredColorScheme(Appearance.resolvedColorScheme(coordinator.appSettings.appearance))
-        .onAppear {
-            refreshTrendIfNeeded()
-            refreshScopeSummariesIfNeeded()
-        }
-        .onChange(of: selectedTab) { newTab in
-            if newTab == .data {
-                refreshTrendIfNeeded()
-                refreshScopeSummariesIfNeeded()
-            }
-        }
-        .onChange(of: coordinator.todaySummary) { _ in
-            if selectedTab == .data {
-                refreshTrendIfNeeded()
-                if dataScope == .today {
-                    // Today is covered by `coordinator.todaySummary` directly.
-                } else {
-                    refreshScopeSummariesIfNeeded()
-                }
-            }
-        }
-        .onChange(of: dataScope) { _ in
-            refreshScopeSummariesIfNeeded()
-        }
-        .onChange(of: selectedYear) { _ in
-            refreshScopeSummariesIfNeeded()
-        }
-        .onChange(of: selectedMonth) { _ in
-            refreshScopeSummariesIfNeeded()
-        }
-    }
-
-    private func refreshTrendIfNeeded() {
-        Task { @MainActor in
-            let summaries = await coordinator.loadRecentSummaries(dayCount: 7)
-            trendSummaries = summaries
-        }
-    }
-
-    private func refreshScopeSummariesIfNeeded() {
-        let scope = dataScope
-        let year = selectedYear
-        let month = selectedMonth
-        Task { @MainActor in
-            let summaries: [String: DailySummary]
-            switch scope {
-            case .today:
-                summaries = [:]
-            case .month:
-                summaries = await coordinator.loadSummaries(forMonth: month, ofYear: year)
-            case .year:
-                summaries = await coordinator.loadSummaries(forYear: year)
-            }
-            scopeSummaries = summaries
-        }
     }
 
     private var titleBar: some View {
@@ -130,9 +99,10 @@ struct SettingsView: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(selectedTab == tab ? SettingsStyle.selectionFill : .clear)
                         )
+                        .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .focusable(false)
+                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
             }
         }
         .frame(maxWidth: .infinity)
@@ -167,18 +137,18 @@ struct SettingsView: View {
     private var eyeTab: some View {
         VStack(alignment: .leading, spacing: AppDensityProfile.metrics.sectionSpacing) {
             SettingGroup(localized("护眼模式", "Eye Care Mode")) {
-                SettingRow(localized("屏幕护眼滤镜", "Screen filter"), sub: localized("持续给屏幕叠加暖色滤镜降低蓝光，鼠标穿透不影响操作", "Keep a warm filter on the screen to cut blue light; clicks pass through")) {
-                    settingSwitch(eyeCareFilterEnabledBinding)
-                }
+                switchRow(localized("屏幕护眼滤镜", "Screen filter"),
+                          sub: localized("持续给屏幕叠加暖色滤镜降低蓝光，鼠标穿透不影响操作", "Keep a warm filter on the screen to cut blue light; clicks pass through"),
+                          isOn: eyeCareFilterEnabledBinding)
                 SettingRow(localized("滤镜强度", "Filter strength"), last: true) {
                     OpacityControl(value: eyeCareFilterStrengthBinding, range: 0.05...0.50)
                 }
             }
 
             SettingGroup {
-                SettingRow(localized("启用眼部提醒", "Enable eye reminders"), sub: localized("定时提醒你放松眼睛，遵循 20-20-20 法则", "Remind you to relax your eyes on a 20-20-20 cadence")) {
-                    settingSwitch(boolBinding(\.eyeBreakEnabled))
-                }
+                switchRow(localized("启用眼部提醒", "Enable eye reminders"),
+                          sub: localized("定时提醒你放松眼睛，遵循 20-20-20 法则", "Remind you to relax your eyes on a 20-20-20 cadence"),
+                          isOn: boolBinding(\.eyeBreakEnabled))
                 SettingRow(localized("提醒间隔", "Reminder interval"), sub: localized("每隔多少分钟触发一次眼休", "How many minutes between eye breaks")) {
                     SettingStepper(value: minutesBinding(\.eyeBreakIntervalSeconds), range: 5...90, unit: localized("分钟", "min"))
                 }
@@ -191,27 +161,27 @@ struct SettingsView: View {
             }
 
             SettingGroup(localized("提醒方式", "Reminder style")) {
-                SettingRow(localized("休息前预提醒", "Pre-reminder"), sub: localized("眼休前轻量提醒，避免突然打断", "Show a light heads-up before an eye break")) {
-                    settingSwitch(boolBinding(\.preReminderEnabled))
-                }
+                switchRow(localized("休息前预提醒", "Pre-reminder"),
+                          sub: localized("眼休前轻量提醒，避免突然打断", "Show a light heads-up before an eye break"),
+                          isOn: boolBinding(\.preReminderEnabled))
                 SettingRow(localized("提前时间", "Lead time"), sub: localized("建议 10-30 秒", "Recommended: 10-30 seconds")) {
                     SettingStepper(value: secondsBinding(\.preReminderLeadSeconds), range: 10...30, unit: localized("秒", "sec"))
                 }
-                SettingRow(localized("眼休屏幕遮罩", "Eye-break screen overlay"), sub: localized("眼部提醒时显示全屏遮罩和操作按钮", "Show a full-screen overlay with actions for eye-break reminders")) {
-                    settingSwitch(boolBinding(\.eyeBreakOverlayEnabled))
-                }
-                SettingRow(localized("系统通知", "System notifications"), sub: localized("允许通过 macOS 通知辅助提醒", "Use macOS notifications as a backup reminder")) {
-                    settingSwitch(notificationsBinding)
-                }
+                switchRow(localized("眼休屏幕遮罩", "Eye-break screen overlay"),
+                          sub: localized("眼部提醒时显示全屏遮罩和操作按钮", "Show a full-screen overlay with actions for eye-break reminders"),
+                          isOn: boolBinding(\.eyeBreakOverlayEnabled))
+                switchRow(localized("系统通知", "System notifications"),
+                          sub: localized("允许通过 macOS 通知辅助提醒", "Use macOS notifications as a backup reminder"),
+                          isOn: notificationsBinding)
             }
 
             SettingGroup(localized("低打扰策略", "Quiet rules")) {
-                SettingRow(localized("跟随系统专注", "Follow system Focus"), sub: localized("开启后，提示音走 macOS 通知；系统专注、勿扰或通知声音关闭时不会响", "Routes cues through macOS notifications; Focus, Do Not Disturb, or muted notification sounds keep them silent")) {
-                    settingSwitch(boolBinding(\.respectSystemFocus))
-                }
-                SettingRow(localized("全屏时先延后", "Snooze in full screen"), sub: localized("检测到全屏空间时，不立刻打断，先自动延后眼休", "In full-screen spaces, EyePomo snoozes first instead of interrupting immediately")) {
-                    settingSwitch(boolBinding(\.reduceFullscreenInterruptions))
-                }
+                switchRow(localized("跟随系统专注", "Follow system Focus"),
+                          sub: localized("开启后，提示音走 macOS 通知；系统专注、勿扰或通知声音关闭时不会响", "Routes cues through macOS notifications; Focus, Do Not Disturb, or muted notification sounds keep them silent"),
+                          isOn: boolBinding(\.respectSystemFocus))
+                switchRow(localized("全屏时先延后", "Snooze in full screen"),
+                          sub: localized("检测到全屏空间时，不立刻打断，先自动延后眼休", "In full-screen spaces, EyePomo snoozes first instead of interrupting immediately"),
+                          isOn: boolBinding(\.reduceFullscreenInterruptions))
                 SettingRow(localized("延后上限", "Snooze limit"), sub: localized("全屏自动延后和手动“稍后”共用这个上限", "Full-screen auto-snooze and manual Snooze share this per-cycle limit")) {
                     SettingStepper(value: intBinding(\.maxSnoozesPerEyeBreak), range: 0...5, unit: localized("次", "times"))
                 }
@@ -231,9 +201,9 @@ struct SettingsView: View {
     private var audioTab: some View {
         VStack(alignment: .leading, spacing: AppDensityProfile.metrics.sectionSpacing) {
             SettingGroup(localized("播放控制", "Playback")) {
-                SettingRow(localized("音频总开关", "Audio"), sub: localized("控制眼休、专注开始、专注完成和休息完成的短提示音", "Controls short cues for eye breaks, focus start, focus completion, and break completion")) {
-                    settingSwitch(boolBinding(\.soundEnabled))
-                }
+                switchRow(localized("音频总开关", "Audio"),
+                          sub: localized("控制眼休、专注开始、专注完成和休息完成的短提示音", "Controls short cues for eye breaks, focus start, focus completion, and break completion"),
+                          isOn: boolBinding(\.soundEnabled))
                 SettingRow(localized("音量", "Volume"), last: true) {
                     OpacityControl(value: doubleBinding(\.soundVolume), range: 0.1...1.0)
                 }
@@ -282,7 +252,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: AppDensityProfile.metrics.sectionSpacing) {
             SettingGroup(localized("时长", "Durations")) {
                 SettingRow(localized("专注时长", "Focus duration")) {
-                    SettingStepper(value: minutesBinding(\.focusDurationSeconds), range: 5...90, unit: localized("分钟", "min"))
+                    SettingStepper(value: minutesBinding(\.focusDurationSeconds), range: AppState.focusMinuteRange, unit: localized("分钟", "min"))
                 }
                 SettingRow(localized("短休息", "Short break")) {
                     SettingStepper(value: minutesBinding(\.shortBreakDurationSeconds), range: 1...30, unit: localized("分钟", "min"))
@@ -293,8 +263,11 @@ struct SettingsView: View {
             }
 
             SettingGroup(localized("节奏", "Rhythm")) {
-                SettingRow(localized("长休息间隔", "Long break cadence"), sub: localized("完成多少个番茄后进入长休息", "How many focus sessions before a long break"), last: true) {
+                SettingRow(localized("长休息间隔", "Long break cadence"), sub: localized("完成多少个番茄后进入长休息", "How many focus sessions before a long break")) {
                     SettingStepper(value: intBinding(\.longBreakEvery), range: 2...8, unit: localized("个", "sessions"))
+                }
+                SettingRow(localized("每日目标", "Daily goal"), sub: localized("每天至少完成多少个番茄钟", "Minimum Pomodoros to complete each day"), last: true) {
+                    SettingStepper(value: intBinding(\.dailyPomodoroGoal), range: 1...24, unit: localized("个", "pomodoros"))
                 }
             }
         }
@@ -303,18 +276,18 @@ struct SettingsView: View {
     private var timeTab: some View {
         VStack(alignment: .leading, spacing: AppDensityProfile.metrics.sectionSpacing) {
             SettingGroup(localized("系统集成", "System integration")) {
-                SettingRow(localized("登录时启动", "Launch at login"), sub: localized("macOS 启动后自动运行 EyePomo", "Start EyePomo automatically after macOS login")) {
-                    settingSwitch(launchAtLoginBinding)
-                }
-                SettingRow(localized("系统通知", "System notifications"), sub: localized("允许休息提醒出现在通知中心", "Allow rest reminders in Notification Center"), last: true) {
-                    settingSwitch(notificationsBinding)
-                }
+                switchRow(localized("登录时启动", "Launch at login"),
+                          sub: localized("macOS 启动后自动运行 EyePomo", "Start EyePomo automatically after macOS login"),
+                          isOn: launchAtLoginBinding)
+                switchRow(localized("系统通知", "System notifications"),
+                          sub: localized("允许休息提醒出现在通知中心", "Allow rest reminders in Notification Center"),
+                          isOn: notificationsBinding, last: true)
             }
 
             SettingGroup(localized("工作时段", "Work hours")) {
-                SettingRow(localized("启用工作时段限制", "Limit to work hours"), sub: localized("非工作时段不自动触发眼休提醒", "Do not trigger eye-break reminders outside work hours")) {
-                    settingSwitch(boolBinding(\.workHoursEnabled))
-                }
+                switchRow(localized("启用工作时段限制", "Limit to work hours"),
+                          sub: localized("非工作时段不自动触发眼休提醒", "Do not trigger eye-break reminders outside work hours"),
+                          isOn: boolBinding(\.workHoursEnabled))
                 SettingRow(localized("开始时间", "Start time")) {
                     SettingStepper(value: hourBinding(\.workStartMinuteOfDay), range: 0...23, unit: localized("点", ":00"))
                 }
@@ -340,7 +313,27 @@ struct SettingsView: View {
                 yearHeatmapPanel
             }
             dataManagementGroup
+            if let error = coordinator.dataError {
+                Label(localized("无法更新本地记录。", "Could not update local records. ") + error, systemImage: "exclamationmark.triangle")
+                    .font(AppFont.font(12))
+                    .foregroundStyle(SettingsStyle.warningRed)
+            }
             footerRow
+        }
+        .task(id: source) { [source] in
+            let days = await coordinator.loadRecentSummaries(dayCount: 7)
+            if !Task.isCancelled { trend = (source, days) }
+        }
+        .task(id: period) { [period] in
+            let summaries: [String: DailySummary]
+            switch period.scope {
+            case .today: return
+            case .month:
+                summaries = await coordinator.loadSummaries(forMonth: period.month, ofYear: period.year)
+            case .year:
+                summaries = await coordinator.loadSummaries(forYear: period.year)
+            }
+            if !Task.isCancelled { loadedPeriod = (period, summaries) }
         }
     }
 
@@ -373,7 +366,9 @@ struct SettingsView: View {
     private var scopeSelector: some View {
         switch dataScope {
         case .today:
-            EmptyView()
+            DataActionButton(title: localized("7 天回顾", "7-day review"), color: SettingsStyle.actionBlue) {
+                coordinator.showWeeklyReview()
+            }
         case .month:
             MonthPicker(year: $selectedYear, month: $selectedMonth)
         case .year:
@@ -402,14 +397,14 @@ struct SettingsView: View {
     }
 
     private var statusBanner: some View {
-        let snapshot = coordinator.state.displaySnapshot(at: coordinator.currentInstant)
+        let snapshot = coordinator.displaySnapshot
         let accentColor = bannerColor(for: snapshot.accent)
         let isActive = snapshot.accent != .neutral
         return HStack(spacing: 14) {
             StatusDot(accent: accentColor, isActive: isActive, reduceMotion: reduceMotion)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(bannerTitle(for: snapshot))
+                Text(snapshot.label(in: coordinator.appSettings.language))
                     .font(AppFont.font(13, weight: .medium))
                     .foregroundStyle(SettingsStyle.primaryText)
                 if !snapshot.countdown.isEmpty {
@@ -467,14 +462,6 @@ struct SettingsView: View {
         case .neutral:
             return SettingsStyle.mutedText
         }
-    }
-
-    private func bannerTitle(for snapshot: DisplaySnapshot) -> String {
-        let language = coordinator.appSettings.language
-        if language == .english {
-            return snapshot.statusTitle
-        }
-        return snapshot.stateLabel.isEmpty ? snapshot.statusTitle : snapshot.stateLabel
     }
 
     private var countCardsRow: some View {
@@ -695,16 +682,18 @@ struct SettingsView: View {
                     }
                     .frame(width: 96)
                 } else {
-                    DataActionButton(
-                        title: coordinator.currentMonthJournalExists
-                            ? localized("打开", "Open")
-                            : localized("生成", "Generate"),
-                        color: EyePomoTheme.teal
-                    ) {
-                        if coordinator.currentMonthJournalExists {
-                            coordinator.openJournalFile(at: coordinator.currentMonthJournalPath)
-                        } else {
+                    HStack(spacing: 8) {
+                        let exists = coordinator.currentMonthJournalExists
+                        DataActionButton(
+                            title: exists ? localized("重新生成", "Rebuild") : localized("生成", "Generate"),
+                            color: SettingsStyle.actionBlue
+                        ) {
                             triggerJournalRefresh()
+                        }
+                        if exists {
+                            DataActionButton(title: localized("打开", "Open"), color: EyePomoTheme.teal) {
+                                coordinator.openJournalFile(at: coordinator.currentMonthJournalPath)
+                            }
                         }
                     }
                 }
@@ -725,9 +714,8 @@ struct SettingsView: View {
     private func triggerJournalRefresh() {
         guard !isRefreshingJournal else { return }
         isRefreshingJournal = true
-        coordinator.regenerateCurrentMonthJournal()
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 800_000_000)
+            await coordinator.regenerateCurrentMonthJournal()
             isRefreshingJournal = false
         }
     }
@@ -755,6 +743,14 @@ struct SettingsView: View {
             SettingRow(localized("强调色", "Accent color"), sub: localized("切换按钮、进度与图表的主色调", "Switch the main color for buttons, progress, and charts")) {
                 AccentPalettePicker(
                     selection: coordinator.appSettings.accentPalette,
+                    title: { palette in
+                        switch palette {
+                        case .eyeCare: localized("护眼青", "Teal")
+                        case .ocean: localized("海洋蓝", "Ocean")
+                        case .forest: localized("森林绿", "Forest")
+                        case .violet: localized("紫罗兰", "Violet")
+                        }
+                    },
                     onChange: { coordinator.setAccentPalette($0) }
                 )
             }
@@ -767,7 +763,7 @@ struct SettingsView: View {
                     onChange: { coordinator.setDensity($0) }
                 )
             }
-            SettingRow(localized("显示语言", "Display language"), sub: localized("切换设置窗口的显示语言", "Switch the language used in this settings window"), last: true) {
+            SettingRow(localized("显示语言", "Display language"), sub: localized("用于菜单栏、眼休提醒和设置窗口", "Applies to the menu bar, reminders and settings"), last: true) {
                 LanguageSegmentedControl(selection: languageBinding)
             }
         }
@@ -949,6 +945,7 @@ struct SettingsView: View {
                     .background(SettingsStyle.subtleFill)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(SettingsStyle.hairlineStrong, lineWidth: 1))
+                    .contentShape(.focusEffect, Circle())
             }
             .buttonStyle(.plain)
             .help(localized("试听提示音", "Preview sound"))
@@ -982,13 +979,14 @@ struct SettingsView: View {
         coordinator.appSettings.language == .english ? english : chinese
     }
 
-    private func settingSwitch(_ binding: Binding<Bool>) -> SettingSwitch {
-        SettingSwitch(
-            isOn: binding,
-            onLabel: localized("已启用", "On"),
-            offLabel: localized("已关闭", "Off"),
-            reduceMotion: reduceMotion
-        )
+    private func switchRow(_ label: String, sub: String, isOn: Binding<Bool>, last: Bool = false) -> some View {
+        SettingRow(label, sub: sub, last: last) {
+            SettingSwitch(isOn: isOn, reduceMotion: reduceMotion)
+        }
+        .accessibilityRepresentation {
+            Toggle(label, isOn: isOn)
+                .accessibilityHint(sub)
+        }
     }
 }
 
@@ -1178,8 +1176,6 @@ private struct SettingRow<Trailing: View>: View {
 
 private struct SettingSwitch: View {
     @Binding var isOn: Bool
-    let onLabel: String
-    let offLabel: String
     var reduceMotion: Bool = false
 
     var body: some View {
@@ -1197,9 +1193,9 @@ private struct SettingSwitch: View {
                         .padding(2.5)
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isOn)
+                .contentShape(.focusEffect, Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isOn ? onLabel : offLabel)
     }
 }
 
@@ -1220,8 +1216,10 @@ private struct LanguageSegmentedControl: View {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(selection == language ? SettingsStyle.selectionFill : .clear)
                         )
+                        .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == language ? .isSelected : [])
             }
         }
         .padding(3)
@@ -1266,8 +1264,10 @@ private struct GenericSegmentedControl<Option: Hashable & Identifiable>: View {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(selection == option ? SettingsStyle.selectionFill : .clear)
                         )
+                        .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == option ? .isSelected : [])
             }
         }
         .padding(3)
@@ -1283,6 +1283,7 @@ private struct GenericSegmentedControl<Option: Hashable & Identifiable>: View {
 /// 强调色预设选择器，用色块直观展示每套 teal/tomato。
 private struct AccentPalettePicker: View {
     let selection: AccentPalette
+    let title: (AccentPalette) -> String
     let onChange: (AccentPalette) -> Void
 
     var body: some View {
@@ -1306,8 +1307,12 @@ private struct AccentPalettePicker: View {
                         }
                     }
                     .frame(width: 24, height: 24)
+                    .contentShape(.focusEffect, Circle())
                 }
                 .buttonStyle(.plain)
+                .help(title(palette))
+                .accessibilityLabel(title(palette))
+                .accessibilityAddTraits(selection == palette ? .isSelected : [])
             }
         }
     }
@@ -1345,6 +1350,7 @@ private struct SettingStepper: View {
                 .background(SettingsStyle.subtleFill.opacity(disabled ? 0.5 : 1))
                 .clipShape(Circle())
                 .overlay(Circle().stroke(SettingsStyle.hairlineStrong, lineWidth: 1))
+                .contentShape(.focusEffect, Circle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -1613,6 +1619,7 @@ private struct DataActionButton: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(color.opacity(0.20), lineWidth: 1)
                 )
+                .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1702,8 +1709,10 @@ private struct DataScopeSegmentedControl: View {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(selection == scope ? SettingsStyle.selectionFill : .clear)
                         )
+                        .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == scope ? .isSelected : [])
             }
         }
         .padding(3)
@@ -1758,6 +1767,7 @@ private struct YearStepper: View {
                 .frame(width: 22, height: 22)
                 .background(SettingsStyle.segmentedTrack)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1817,8 +1827,10 @@ private struct MonthPicker: View {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(month == m ? SettingsStyle.selectionFill : .clear)
                         )
+                        .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(month == m ? .isSelected : [])
                 .disabled(m > currentMonth && year >= currentYear)
                 .opacity(m > currentMonth && year >= currentYear ? 0.3 : 1)
             }

@@ -31,15 +31,14 @@ final class IdleMonitor {
 
     private func poll() {
         let idleSeconds = Int(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!))
-        lastIdleSeconds = max(lastIdleSeconds, idleSeconds)
-
         if idleSeconds >= threshold(), !isIdle {
             isIdle = true
             handler(.idleThresholdReached(idleSeconds: idleSeconds))
-        } else if idleSeconds < 3, isIdle {
+        } else if isIdle, idleSeconds < lastIdleSeconds {
+            // An input resets the system counter, even if the next poll arrives several seconds later.
             isIdle = false
             handler(.userReturned(idleSeconds: lastIdleSeconds))
-            lastIdleSeconds = 0
         }
+        lastIdleSeconds = idleSeconds
     }
 }

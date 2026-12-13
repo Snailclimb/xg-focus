@@ -187,6 +187,7 @@ struct PrimaryPanelButtonStyle: ButtonStyle {
             .padding(.vertical, 9)
             .background(accent.opacity(configuration.isPressed ? 0.75 : 1))
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -199,6 +200,7 @@ struct SecondaryPanelButtonStyle: ButtonStyle {
             .padding(.horizontal, 10)
             .background(EyePomoTheme.cardBackground.opacity(configuration.isPressed ? 0.7 : 1))
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .stroke(EyePomoTheme.border, lineWidth: 1)

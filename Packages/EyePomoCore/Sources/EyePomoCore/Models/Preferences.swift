@@ -11,6 +11,7 @@ public struct AppPreferences: Codable, Sendable, Equatable {
     public var shortBreakDurationSeconds: Int
     public var longBreakDurationSeconds: Int
     public var longBreakEvery: Int
+    public var dailyPomodoroGoal: Int
     public var workHoursEnabled: Bool
     public var workStartMinuteOfDay: Int
     public var workEndMinuteOfDay: Int
@@ -47,6 +48,7 @@ public struct AppPreferences: Codable, Sendable, Equatable {
         shortBreakDurationSeconds: Int = 5 * 60,
         longBreakDurationSeconds: Int = 15 * 60,
         longBreakEvery: Int = 4,
+        dailyPomodoroGoal: Int = 8,
         workHoursEnabled: Bool = true,
         workStartMinuteOfDay: Int = 9 * 60,
         workEndMinuteOfDay: Int = 18 * 60,
@@ -78,6 +80,7 @@ public struct AppPreferences: Codable, Sendable, Equatable {
         self.shortBreakDurationSeconds = shortBreakDurationSeconds
         self.longBreakDurationSeconds = longBreakDurationSeconds
         self.longBreakEvery = longBreakEvery
+        self.dailyPomodoroGoal = dailyPomodoroGoal
         self.workHoursEnabled = workHoursEnabled
         self.workStartMinuteOfDay = workStartMinuteOfDay
         self.workEndMinuteOfDay = workEndMinuteOfDay
@@ -111,6 +114,7 @@ public struct AppPreferences: Codable, Sendable, Equatable {
         case shortBreakDurationSeconds
         case longBreakDurationSeconds
         case longBreakEvery
+        case dailyPomodoroGoal
         case workHoursEnabled
         case workStartMinuteOfDay
         case workEndMinuteOfDay
@@ -149,6 +153,7 @@ public struct AppPreferences: Codable, Sendable, Equatable {
             shortBreakDurationSeconds: try container.decodeIfPresent(Int.self, forKey: .shortBreakDurationSeconds) ?? 5 * 60,
             longBreakDurationSeconds: try container.decodeIfPresent(Int.self, forKey: .longBreakDurationSeconds) ?? 15 * 60,
             longBreakEvery: try container.decodeIfPresent(Int.self, forKey: .longBreakEvery) ?? 4,
+            dailyPomodoroGoal: try container.decodeIfPresent(Int.self, forKey: .dailyPomodoroGoal) ?? 8,
             workHoursEnabled: try container.decodeIfPresent(Bool.self, forKey: .workHoursEnabled) ?? true,
             workStartMinuteOfDay: try container.decodeIfPresent(Int.self, forKey: .workStartMinuteOfDay) ?? 9 * 60,
             workEndMinuteOfDay: try container.decodeIfPresent(Int.self, forKey: .workEndMinuteOfDay) ?? 18 * 60,
@@ -183,6 +188,7 @@ public struct AppPreferences: Codable, Sendable, Equatable {
         try container.encode(shortBreakDurationSeconds, forKey: .shortBreakDurationSeconds)
         try container.encode(longBreakDurationSeconds, forKey: .longBreakDurationSeconds)
         try container.encode(longBreakEvery, forKey: .longBreakEvery)
+        try container.encode(dailyPomodoroGoal, forKey: .dailyPomodoroGoal)
         try container.encode(workHoursEnabled, forKey: .workHoursEnabled)
         try container.encode(workStartMinuteOfDay, forKey: .workStartMinuteOfDay)
         try container.encode(workEndMinuteOfDay, forKey: .workEndMinuteOfDay)

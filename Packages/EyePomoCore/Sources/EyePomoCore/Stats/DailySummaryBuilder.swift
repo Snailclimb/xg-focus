@@ -61,7 +61,12 @@ public enum DailySummaryBuilder {
             switch event.kind {
             case .pomodoroFocusCompleted(let payload):
                 bucket.summary.focusSessionsCompleted += 1
-                bucket.summary.focusMinutes += payload.durationSeconds / 60
+                // A session aligned with an eye break can end between minute marks.
+                // Carry the remainder within the day so two half minutes add up.
+                let seconds = max(0, payload.durationSeconds)
+                bucket.focusSecondRemainder += seconds % 60
+                bucket.summary.focusMinutes += seconds / 60 + bucket.focusSecondRemainder / 60
+                bucket.focusSecondRemainder %= 60
             case .eyeBreakCompleted:
                 bucket.summary.eyeBreaksCompleted += 1
                 closeUsageSegment(start: &currentUsageStart, end: event.occurredAt, summary: &bucket.summary)
@@ -112,6 +117,7 @@ public enum DailySummaryBuilder {
 /// single-day `build` behavior.
 private struct DayBucket {
     var summary: DailySummary
+    var focusSecondRemainder = 0
     var openUsageStart: Date?
 
     init(dayKey: String) {

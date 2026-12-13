@@ -9,6 +9,9 @@ public enum AppEvent: Sendable, Equatable {
 
 public enum UserAction: Sendable, Equatable {
     case startPomodoro
+    case startShortFocus
+    case startFocusOnce(minutes: Int)
+    case focusUntilEyeBreak
     case pausePomodoro
     case resumePomodoro
     case resetPomodoro
@@ -20,6 +23,7 @@ public enum UserAction: Sendable, Equatable {
     case skipEyeBreak
     case pauseReminders(seconds: Int)
     case muteRemindersForToday
+    case resumeReminders
     case startPresentationMode(seconds: Int)
     case endPresentationMode
     case previewPreferences(AppPreferences)

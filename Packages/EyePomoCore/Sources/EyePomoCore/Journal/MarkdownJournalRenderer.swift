@@ -6,7 +6,8 @@ public enum MarkdownJournalRenderer {
         summaries: [DailySummary],
         preferences: AppPreferences,
         timeZoneIdentifier: String,
-        recoveredCorruptFinalLine: Bool = false
+        recoveredCorruptFinalLine: Bool = false,
+        failedLineCount: Int = 0
     ) -> String {
         let sortedSummaries = summaries.sorted { $0.dayKey < $1.dayKey }
         let totalFocusSessions = sortedSummaries.reduce(0) { $0 + $1.focusSessionsCompleted }
@@ -42,7 +43,10 @@ public enum MarkdownJournalRenderer {
         lines.append("")
         lines.append("最长连续使用时段约 \(longestUsage) 分钟。")
 
-        if recoveredCorruptFinalLine {
+        if failedLineCount > 0 {
+            lines.append("")
+            lines.append("> 读取全部事件日志时跳过了 \(failedLineCount) 行无法解析的记录。原始日志已保留。")
+        } else if recoveredCorruptFinalLine {
             lines.append("")
             lines.append("> 注意：事件日志最后一行可能未完整写入，已使用此前有效事件生成本摘要。")
         }

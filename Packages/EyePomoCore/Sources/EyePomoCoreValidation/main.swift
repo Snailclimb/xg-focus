@@ -21,6 +21,7 @@ func initialStateSchedulesEyeBreak() throws {
     let state = AppState.initial(now: AppInstant(milliseconds: 0))
     try check(state.eyeBreak.nextDueAt == AppInstant(milliseconds: 1_200_000), "initial eye break due should be 20 minutes")
     try check(state.preferences.eyeBreakDurationSeconds == 20, "default eye break duration should be 20 seconds")
+    try check(state.preferences.dailyPomodoroGoal == 8, "default daily pomodoro goal should be 8")
 }
 
 @MainActor

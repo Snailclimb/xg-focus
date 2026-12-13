@@ -3,11 +3,11 @@ import EyePomoCore
 import SwiftUI
 
 @MainActor
-final class StatusItemController: NSObject {
+final class StatusItemController: NSObject, NSPopoverDelegate {
     private unowned let coordinator: AppCoordinator
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
-    private var latestSnapshot: DisplaySnapshot?
+    private var didFinishShowing = false
 
     init(coordinator: AppCoordinator) {
         self.coordinator = coordinator
@@ -15,9 +15,11 @@ final class StatusItemController: NSObject {
     }
 
     func install() {
+        popover.delegate = self
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 320, height: 520)
-        popover.contentViewController = NSHostingController(rootView: MenuBarPanelView(coordinator: coordinator))
+        let host = NSHostingController(rootView: MenuBarPanelView(coordinator: coordinator))
+        host.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = host
         Appearance.apply(coordinator.appSettings.appearance, toPopover: popover)
 
         guard let button = statusItem.button else {
@@ -29,8 +31,43 @@ final class StatusItemController: NSObject {
         button.imagePosition = .imageLeading
     }
 
+    func popoverDidShow(_ notification: Notification) {
+        guard let window = popover.contentViewController?.view.window else { return }
+        // Language and timer changes can replace SwiftUI controls between openings.
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.recalculateKeyViewLoop()
+        didFinishShowing = true
+    }
+
     var isInstalledForDiagnostics: Bool {
         statusItem.button != nil
+    }
+
+    func checkPopoverForDiagnostics() async -> Bool {
+        guard let button = statusItem.button, let view = popover.contentViewController?.view else { return false }
+        // A synthetic opening has no initiating mouse event. Keep the panel open
+        // during layout so a focus change cannot dismiss it before measurement.
+        let behavior = popover.behavior
+        let animates = popover.animates
+        popover.behavior = .applicationDefined
+        togglePopover(button)
+        defer {
+            popover.animates = false
+            popover.close()
+            popover.behavior = behavior
+            popover.animates = animates
+        }
+        // Wait for AppKit to finish its opening animation before checking navigation.
+        for _ in 0..<100 where !didFinishShowing {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        guard didFinishShowing else { return false }
+        view.layoutSubtreeIfNeeded()
+        let size = view.bounds.size
+        let required = view.fittingSize
+        print("Menu bar panel visible=\(popover.isShown) size=\(size) content=\(required)")
+        let focusOK = view.window?.checkInitialFocusForDiagnostics("Menu") == true
+        return popover.isShown && size.width >= 320 && size.height >= required.height - 1 && required.height > 0 && focusOK
     }
 
     /// 运行时切换外观模式时，更新菜单栏 popover。
@@ -39,14 +76,25 @@ final class StatusItemController: NSObject {
     }
 
     func update(snapshot: DisplaySnapshot) {
-        latestSnapshot = snapshot
         guard let button = statusItem.button else {
             return
         }
         button.image = icon(for: snapshot)
         button.image?.isTemplate = true
-        button.title = title(for: snapshot)
-        button.toolTip = "EyePomo \(snapshot.stateLabel) \(snapshot.countdown)"
+        button.title = snapshot.countdown
+        let label = snapshot.label(in: coordinator.appSettings.language)
+        let description = ["EyePomo", label, snapshot.countdown].filter { !$0.isEmpty }.joined(separator: " ")
+        var hint = description
+        if let action = snapshot.focusShortcut {
+            let verb: String = switch action {
+            case .pausePomodoro: localized("暂停专注", "pause focus")
+            case .resumePomodoro: localized("继续专注", "resume focus")
+            default: localized("开始专注", "start focus")
+            }
+            hint += localized("\n⌥ 点按可", "\nOption-click to ") + verb
+        }
+        button.toolTip = hint
+        button.setAccessibilityLabel(description)
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -56,9 +104,20 @@ final class StatusItemController: NSObject {
         }
         if event.type == .rightMouseUp {
             showMenu(from: sender)
+        } else if event.type == .leftMouseUp,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option,
+                  performFocusShortcut() {
+            popover.performClose(sender)
         } else {
             togglePopover(sender)
         }
+    }
+
+    @discardableResult
+    func performFocusShortcut() -> Bool {
+        guard let action = coordinator.displaySnapshot.focusShortcut else { return false }
+        coordinator.send(action)
+        return true
     }
 
     private func togglePopover(_ sender: NSStatusBarButton) {
@@ -66,8 +125,17 @@ final class StatusItemController: NSObject {
             popover.performClose(sender)
         } else {
             Appearance.apply(coordinator.appSettings.appearance, toPopover: popover)
+            // The first click can precede the hosting controller's preferred-size update.
+            if let view = popover.contentViewController?.view {
+                popover.contentSize = view.fittingSize
+            }
+            didFinishShowing = false
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            if let window = popover.contentViewController?.view.window {
+                window.makeKey()
+                // Leave the window ready for Tab and Escape without highlighting a button.
+                window.makeFirstResponder(nil)
+            }
         }
     }
 
@@ -79,6 +147,9 @@ final class StatusItemController: NSObject {
         eyeCareItem.state = coordinator.state.preferences.eyeCareFilterEnabled ? .on : .off
         menu.addItem(eyeCareItem)
         menu.addItem(.separator())
+        if coordinator.canResumeReminders {
+            menu.addItem(menuItem(localized("恢复眼休提醒", "Resume Eye Reminders"), action: #selector(resumeReminders)))
+        }
         menu.addItem(menuItem(localized("暂停提醒 1 小时", "Pause for 1 Hour"), action: #selector(pauseForOneHour)))
         menu.addItem(menuItem(localized("今日不再提醒", "Mute for Today"), action: #selector(muteToday)))
         menu.addItem(.separator())
@@ -100,6 +171,10 @@ final class StatusItemController: NSObject {
     @objc private func toggleEyeCareFilter() {
         let enabled = coordinator.state.preferences.eyeCareFilterEnabled
         coordinator.setEyeCareFilterEnabled(!enabled)
+    }
+
+    @objc private func resumeReminders() {
+        coordinator.send(.resumeReminders)
     }
 
     @objc private func pauseForOneHour() {
@@ -130,22 +205,18 @@ final class StatusItemController: NSObject {
         coordinator.appSettings.language == .english ? english : chinese
     }
 
-    private func title(for snapshot: DisplaySnapshot) -> String {
-        snapshot.statusTitle
-            .replacingOccurrences(of: "🍅 ", with: "")
-            .replacingOccurrences(of: "☕ ", with: "")
-            .replacingOccurrences(of: "👁 ", with: "")
-    }
-
     private func icon(for snapshot: DisplaySnapshot) -> NSImage? {
-        let name: String
-        switch snapshot.accent {
-        case .tomato:
-            name = "timer"
-        case .teal:
-            name = snapshot.stateLabel.contains("休") ? "cup.and.saucer" : "eye"
-        case .neutral:
-            name = "pause.circle"
+        let name: String = switch snapshot.mode {
+        case .focus: "timer"
+        case .shortBreak, .longBreak: "cup.and.saucer"
+        case .eyeBreak: "eye.fill"
+        case .nextEyeBreak: "eye"
+        case .snoozed: "clock.arrow.circlepath"
+        case .disabled: "eye.slash"
+        case .paused: "pause.circle"
+        case .meeting: "person.2"
+        case .outsideWorkHours: "moon"
+        case .mutedToday, .remindersPaused: "bell.slash"
         }
         return NSImage(systemSymbolName: name, accessibilityDescription: "EyePomo")
     }

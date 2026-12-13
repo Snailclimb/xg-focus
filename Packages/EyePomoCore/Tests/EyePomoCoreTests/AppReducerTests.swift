@@ -22,6 +22,7 @@ struct AppReducerTests {
 
         #expect(state.eyeBreak.nextDueAt == AppInstant(milliseconds: 1_200_000))
         #expect(state.preferences.eyeBreakDurationSeconds == 20)
+        #expect(state.preferences.dailyPomodoroGoal == 8)
     }
 
     @Test("AppPreferences decodes old data with legacy eye-break overlay settings")
@@ -49,6 +50,7 @@ struct AppReducerTests {
         #expect(preferences.reduceFullscreenInterruptions)
         #expect(preferences.maxSnoozesPerEyeBreak == 3)
         #expect(preferences.presentationModeDurationSeconds == 60 * 60)
+        #expect(preferences.dailyPomodoroGoal == 8)
         #expect(preferences.soundEnabled == false)
         #expect(preferences.soundName == "break-start")
         #expect(preferences.eyeBreakStartSoundName == "break-start")

@@ -18,6 +18,8 @@ public struct PomodoroState: Codable, Sendable, Equatable {
     public var runState: TimerRunState
     public var deadline: Deadline?
     public var remainingWhenPausedSeconds: Int?
+    /// Original duration, preserved across pauses and changes to preferences.
+    public var phaseDurationSeconds: Int?
     public var completedFocusCount: Int
     public var currentSessionID: UUID?
 
@@ -26,6 +28,7 @@ public struct PomodoroState: Codable, Sendable, Equatable {
         runState: TimerRunState = .idle,
         deadline: Deadline? = nil,
         remainingWhenPausedSeconds: Int? = nil,
+        phaseDurationSeconds: Int? = nil,
         completedFocusCount: Int = 0,
         currentSessionID: UUID? = nil
     ) {
@@ -33,6 +36,7 @@ public struct PomodoroState: Codable, Sendable, Equatable {
         self.runState = runState
         self.deadline = deadline
         self.remainingWhenPausedSeconds = remainingWhenPausedSeconds
+        self.phaseDurationSeconds = phaseDurationSeconds
         self.completedFocusCount = completedFocusCount
         self.currentSessionID = currentSessionID
     }
@@ -51,6 +55,27 @@ public struct PomodoroState: Codable, Sendable, Equatable {
     public var isBreak: Bool {
         phase == .shortBreak || phase == .longBreak
     }
+
+    public var isRunningBreak: Bool {
+        isBreak && runState == .running
+    }
+
+    func duration(using preferences: AppPreferences) -> Int {
+        if let phaseDurationSeconds { return phaseDurationSeconds }
+        // Snapshots from before phase durations were stored.
+        switch phase {
+        case .idle: return 0
+        case .focus: return preferences.focusDurationSeconds
+        case .shortBreak: return preferences.shortBreakDurationSeconds
+        case .longBreak: return preferences.longBreakDurationSeconds
+        }
+    }
+}
+
+public enum SnoozeAvailability: Sendable, Equatable {
+    case available
+    case limitReached
+    case unavailable
 }
 
 public enum EyeBreakPhase: String, Codable, Sendable, Equatable {
@@ -95,7 +120,7 @@ public struct EyeBreakState: Codable, Sendable, Equatable {
         guard let nextDueAt else {
             return 0
         }
-        return max(0, now.seconds(until: nextDueAt))
+        return now.remainingSeconds(until: nextDueAt)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -160,16 +185,13 @@ public struct SuppressionState: Codable, Sendable, Equatable {
     }
 
     public func isAutomaticReminderSuppressed(at date: Date, calendar: Calendar) -> Bool {
-        if let pauseUntil, date < pauseUntil {
-            return true
-        }
-        if mutedForDate == WorkHoursPolicy.dayKey(date, calendar: calendar) {
-            return true
-        }
-        if isPresentationModeActive(at: date) {
-            return true
-        }
-        return false
+        hasPausedReminders(at: date, calendar: calendar) || isPresentationModeActive(at: date)
+    }
+
+    public func hasPausedReminders(at date: Date, calendar: Calendar) -> Bool {
+        if let pauseUntil, date < pauseUntil { return true }
+        guard let mutedForDate else { return false }
+        return mutedForDate == WorkHoursPolicy.dayKey(date, calendar: calendar)
     }
 
     public func isPresentationModeActive(at date: Date) -> Bool {
@@ -253,130 +275,26 @@ public struct AppState: Codable, Sendable, Equatable {
         state.eyeBreak.nextDueAt = now.adding(seconds: preferences.eyeBreakIntervalSeconds)
         return state
     }
-}
 
-public struct DisplaySnapshot: Sendable, Equatable {
-    public var statusTitle: String
-    public var stateLabel: String
-    public var countdown: String
-    public var progress: Double
-    public var primaryAction: UserAction
-    public var primaryTitle: String
-    public var accent: DisplayAccent
+    public static let focusMinuteRange = 5...90
 
-    public init(
-        statusTitle: String,
-        stateLabel: String,
-        countdown: String,
-        progress: Double,
-        primaryAction: UserAction,
-        primaryTitle: String,
-        accent: DisplayAccent
-    ) {
-        self.statusTitle = statusTitle
-        self.stateLabel = stateLabel
-        self.countdown = countdown
-        self.progress = progress
-        self.primaryAction = primaryAction
-        self.primaryTitle = primaryTitle
-        self.accent = accent
-    }
-}
-
-public enum DisplayAccent: String, Sendable, Equatable {
-    case teal
-    case tomato
-    case neutral
-}
-
-public extension AppState {
-    func displaySnapshot(at now: AppInstant) -> DisplaySnapshot {
-        if pomodoro.runState == .paused {
-            let remaining = pomodoro.remainingSeconds(at: now)
-            return DisplaySnapshot(
-                statusTitle: "Paused",
-                stateLabel: "已暂停",
-                countdown: Self.format(seconds: remaining),
-                progress: progress(remaining: remaining),
-                primaryAction: .resumePomodoro,
-                primaryTitle: "继续",
-                accent: .neutral
-            )
-        }
-
-        if pomodoro.runState == .running {
-            let remaining = pomodoro.remainingSeconds(at: now)
-            switch pomodoro.phase {
-            case .focus:
-                return DisplaySnapshot(
-                    statusTitle: "🍅 \(Self.format(seconds: remaining))",
-                    stateLabel: "专注中",
-                    countdown: Self.format(seconds: remaining),
-                    progress: progress(remaining: remaining),
-                    primaryAction: .pausePomodoro,
-                    primaryTitle: "暂停",
-                    accent: .tomato
-                )
-            case .shortBreak, .longBreak:
-                return DisplaySnapshot(
-                    statusTitle: "☕ \(Self.format(seconds: remaining))",
-                    stateLabel: pomodoro.phase == .shortBreak ? "短休中" : "长休中",
-                    countdown: Self.format(seconds: remaining),
-                    progress: progress(remaining: remaining),
-                    primaryAction: .endPomodoroBreak,
-                    primaryTitle: "结束休息",
-                    accent: .teal
-                )
-            case .idle:
-                break
-            }
-        }
-
-        guard preferences.eyeBreakEnabled else {
-            return DisplaySnapshot(
-                statusTitle: "Eye breaks off",
-                stateLabel: "眼休已关闭",
-                countdown: "",
-                progress: 0,
-                primaryAction: .startPomodoro,
-                primaryTitle: "开始专注",
-                accent: .neutral
-            )
-        }
-
-        let remaining = eyeBreak.remainingSeconds(at: now)
-        return DisplaySnapshot(
-            statusTitle: "👁 \(Self.format(seconds: remaining))",
-            stateLabel: "下一次眼休",
-            countdown: Self.format(seconds: remaining),
-            progress: eyeBreakProgress(remaining: remaining),
-            primaryAction: .startPomodoro,
-            primaryTitle: "开始专注",
-            accent: .teal
-        )
+    public var canStartFocus: Bool {
+        pomodoro.runState == .idle && eyeBreak.phase != .active
     }
 
-    static func format(seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    public var canStartShortFocus: Bool { canStartFocus }
+
+    public var shortFocusDurationSeconds: Int {
+        min(preferences.focusDurationSeconds, 15 * 60)
     }
 
-    private func progress(remaining: Int) -> Double {
-        let total: Int
-        switch pomodoro.phase {
-        case .focus:
-            total = preferences.focusDurationSeconds
-        case .shortBreak:
-            total = preferences.shortBreakDurationSeconds
-        case .longBreak:
-            total = preferences.longBreakDurationSeconds
-        case .idle:
-            total = 1
+    public func snoozeAvailability(at date: Date, calendar: Calendar) -> SnoozeAvailability {
+        let due = date.addingTimeInterval(TimeInterval(preferences.snoozeSeconds))
+        guard eyeBreak.phase == .active, preferences.eyeBreakEnabled,
+              WorkHoursPolicy.isInsideWorkHours(due, calendar: calendar, preferences: preferences),
+              !suppression.isAutomaticReminderSuppressed(at: due, calendar: calendar) else {
+            return .unavailable
         }
-        return min(1, max(0, 1 - Double(remaining) / Double(max(1, total))))
-    }
-
-    private func eyeBreakProgress(remaining: Int) -> Double {
-        min(1, max(0, 1 - Double(remaining) / Double(max(1, preferences.eyeBreakIntervalSeconds))))
+        return eyeBreak.snoozeCount < max(0, preferences.maxSnoozesPerEyeBreak) ? .available : .limitReached
     }
 }

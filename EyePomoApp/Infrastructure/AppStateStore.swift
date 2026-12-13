@@ -8,41 +8,34 @@ struct AppStateStore {
         var state: AppState
     }
 
-    func load(now: AppInstant, wallDate: Date, paths: AppPaths) -> AppState? {
+    /// Check a newly selected folder before committing its path or replacing state.json.
+    func canUseSnapshotLocation(paths: AppPaths) throws -> Bool {
+        guard let type = try AppPaths.itemType(at: paths.stateURL) else { return true }
+        guard type == .typeRegular else { return false }
+        let data = try Data(contentsOf: paths.stateURL)
+        return (try? JSONDecoder().decode(Snapshot.self, from: data))?.state.schemaVersion == 1
+    }
+
+    func load(
+        now: AppInstant,
+        wallDate: Date,
+        paths: AppPaths,
+        preferences: AppPreferences? = nil,
+        calendar: Calendar = Calendar(identifier: .gregorian)
+    ) -> AppState? {
         guard let data = try? Data(contentsOf: paths.stateURL),
               let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
         else {
             return nil
         }
 
-        let elapsed = max(0, Int(wallDate.timeIntervalSince(snapshot.savedAt)))
-        let savedInstant = AppInstant(milliseconds: snapshot.uptimeMilliseconds)
-        var state = snapshot.state
-
-        if state.pomodoro.runState == .running, let deadline = state.pomodoro.deadline {
-            let remaining = max(0, deadline.remainingSeconds(at: savedInstant) - elapsed)
-            state.pomodoro.deadline = remaining > 0 ? Deadline(startedAt: now, durationSeconds: remaining) : Deadline(startedAt: now, durationSeconds: 0)
-        }
-
-        if let nextDueAt = state.eyeBreak.nextDueAt {
-            let remaining = max(0, savedInstant.seconds(until: nextDueAt) - elapsed)
-            state.eyeBreak.nextDueAt = now.adding(seconds: remaining)
-        }
-
-        if state.eyeBreak.phase == .active {
-            state.eyeBreak.phase = .scheduled
-            state.eyeBreak.activeDeadline = nil
-            state.eyeBreak.nextDueAt = now.adding(seconds: state.preferences.eyeBreakIntervalSeconds)
-            state.eyeBreak.preReminderShownForDueAt = nil
-            state.eyeBreak.snoozeCount = 0
-            state.presentation.activeOverlay = nil
-        }
-
-        if state.suppression.isPresentationModeActive(at: wallDate) == false {
-            state.suppression.presentationModeUntil = nil
-        }
-
-        return state
+        return snapshot.state.recovered(
+            savedAt: AppInstant(milliseconds: snapshot.uptimeMilliseconds),
+            now: now,
+            wallDate: wallDate,
+            calendar: calendar,
+            preferences: preferences ?? snapshot.state.preferences
+        )
     }
 
     func save(_ state: AppState, now: AppInstant, wallDate: Date, paths: AppPaths) {

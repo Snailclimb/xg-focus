@@ -41,6 +41,7 @@ public enum EventKind: Codable, Sendable, Equatable {
     case pomodoroPaused(FocusPayload)
     case pomodoroResumed(FocusPayload)
     case pomodoroFocusCompleted(FocusPayload)
+    case pomodoroFocusSkipped(FocusPayload)
     case pomodoroBreakStarted(BreakPayload)
     case pomodoroBreakCompleted(BreakPayload)
     case workHoursSuppressed(SystemPayload)
@@ -138,26 +139,28 @@ public enum EventLogCodec {
     }
 
     public static func decodeJSONLLines(_ text: String) -> EventLogDecodeResult {
+        decodeJSONLLines(Data(text.utf8))
+    }
+
+    /// Split before decoding so a truncated UTF-8 sequence only affects its own record.
+    public static func decodeJSONLLines(_ data: Data) -> EventLogDecodeResult {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false)
         var events: [EventEnvelope] = []
         var failed = 0
         var recoveredFinal = false
 
-        for (index, line) in rawLines.enumerated() {
-            guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        for line in data.split(separator: 0x0A) {
+            if line.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }) {
                 continue
             }
 
             do {
-                let data = Data(String(line).utf8)
-                events.append(try decoder.decode(EventEnvelope.self, from: data))
+                events.append(try decoder.decode(EventEnvelope.self, from: line))
+                recoveredFinal = false
             } catch {
                 failed += 1
-                if index == rawLines.count - 1 {
-                    recoveredFinal = true
-                }
+                recoveredFinal = true
             }
         }
 

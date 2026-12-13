@@ -11,11 +11,17 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var todaySummary: DailySummary
     @Published private(set) var appSettings: AppSettings
 
+    @Published private(set) var dataError: String?
+    private(set) var wallDate: Date
     private var calendar: Calendar
+    private var lastCheckpoint: AppInstant
+    private var pendingDataWrite: Task<Void, Never>?
+    private var dataWriteID: UUID?
+    private let diagnosticDataRoot: URL?
     private var dataPaths: AppPaths
     private var timer: Timer?
-    private let settingsStore = SettingsStore()
-    private let appSettingsStore = AppSettingsStore()
+    private let settingsStore: SettingsStore
+    private let appSettingsStore: AppSettingsStore
     private let stateStore = AppStateStore()
     private let eventStore = EventStore()
     private let eyeBreakOverlayWindowController = EyeBreakOverlayWindowController()
@@ -37,17 +43,31 @@ final class AppCoordinator: ObservableObject {
         calendar.timeZone = .current
         self.calendar = calendar
 
-        let appSettings = AppSettingsStore().load() ?? AppSettings()
+        // Isolate diagnostics before loading any preferences, snapshots or event logs.
+        let diagnosticRoot = CommandLine.arguments.contains("--run-ui-diagnostics")
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("EyePomoUIDiagnostics-\(UUID().uuidString)", isDirectory: true)
+            : nil
+        self.diagnosticDataRoot = diagnosticRoot
+        let defaults: UserDefaults? = diagnosticRoot == nil ? .standard : nil
+        let settingsStore = SettingsStore(defaults: defaults)
+        let appSettingsStore = AppSettingsStore(defaults: defaults)
+        self.settingsStore = settingsStore
+        self.appSettingsStore = appSettingsStore
+        let appSettings = appSettingsStore.load() ?? AppSettings(customDataDirectoryPath: diagnosticRoot?.path)
         let dataPaths = AppPaths(applicationSupportDirectory: appSettings.dataDirectoryURL)
         let now = Self.makeInstant()
-        let preferences = Self.normalizedPreferences(SettingsStore().load() ?? AppPreferences())
-        var restoredState = AppStateStore().load(now: now, wallDate: Date(), paths: dataPaths) ?? AppState.initial(now: now, preferences: preferences)
-        restoredState.preferences = preferences
+        let date = Date()
+        let preferences = Self.normalizedPreferences(settingsStore.load() ?? AppPreferences())
+        let restoredState = AppStateStore().load(
+            now: now, wallDate: date, paths: dataPaths, preferences: preferences, calendar: calendar
+        ) ?? AppState.initial(now: now, preferences: preferences)
+        self.wallDate = date
+        self.lastCheckpoint = now
         self.appSettings = appSettings
         self.dataPaths = dataPaths
         self.currentInstant = now
         self.state = restoredState
-        self.todaySummary = DailySummary(dayKey: WorkHoursPolicy.dayKey(Date(), calendar: calendar))
+        self.todaySummary = DailySummary(dayKey: WorkHoursPolicy.dayKey(date, calendar: calendar))
         self.lastCommittedPreferences = preferences
         syncAppearanceGlobals()
     }
@@ -75,7 +95,8 @@ final class AppCoordinator: ObservableObject {
         workspaceEventMonitor = WorkspaceEventMonitor { [weak self] event in
             self?.dispatch(event)
         }
-        idleMonitor?.start()
+        // Isolated timer checks should not inherit how long the host has been idle.
+        if diagnosticDataRoot == nil { idleMonitor?.start() }
         workspaceEventMonitor?.start()
         refreshSummaryAndJournal(for: Date())
         refreshChrome()
@@ -95,7 +116,7 @@ final class AppCoordinator: ObservableObject {
         runUIDiagnosticsIfRequested()
     }
 
-    func shutdown() {
+    func shutdown() -> Task<Void, Never>? {
         flushPendingPreferenceChanges()
         timer?.invalidate()
         timer = nil
@@ -105,7 +126,34 @@ final class AppCoordinator: ObservableObject {
             appearanceObserver.invalidate()
             self.appearanceObserver = nil
         }
-        stateStore.save(state, now: currentInstant, wallDate: Date(), paths: dataPaths)
+        stateStore.save(state, now: Self.makeInstant(), wallDate: Date(), paths: dataPaths)
+        return pendingDataWrite
+    }
+
+    var displaySnapshot: DisplaySnapshot {
+        state.displaySnapshot(at: currentInstant, wallDate: wallDate, calendar: calendar)
+    }
+
+    var alignedFocusSeconds: Int? {
+        state.alignedFocusSeconds(at: currentInstant, wallDate: wallDate, calendar: calendar)
+    }
+
+    var focusEyeBreak: FocusEyeBreak? {
+        state.focusEyeBreak(at: currentInstant, wallDate: wallDate, calendar: calendar)
+    }
+
+    /// The deadline drives the countdown. Wall time only labels the estimated finish.
+    var estimatedFocusEnd: Date? {
+        guard state.pomodoro.phase == .focus, state.pomodoro.runState == .running else { return nil }
+        return wallDate.addingTimeInterval(TimeInterval(state.pomodoro.remainingSeconds(at: currentInstant)))
+    }
+
+    var snoozeAvailability: SnoozeAvailability {
+        state.snoozeAvailability(at: wallDate, calendar: calendar)
+    }
+
+    var canResumeReminders: Bool {
+        state.suppression.hasPausedReminders(at: wallDate, calendar: calendar)
     }
 
     func send(_ action: UserAction) {
@@ -155,13 +203,6 @@ final class AppCoordinator: ObservableObject {
         }
 
         dispatch(.user(.commitPreferences(preferences)))
-        lastCommittedPreferences = preferences
-    }
-
-    private func discardPendingPreferenceChanges(committed preferences: AppPreferences) {
-        preferenceCommitTask?.cancel()
-        preferenceCommitTask = nil
-        pendingPreferenceCommit = nil
         lastCommittedPreferences = preferences
     }
 
@@ -234,6 +275,8 @@ final class AppCoordinator: ObservableObject {
         settings.language = language
         appSettings = settings
         appSettingsStore.save(settings)
+        settingsWindowController.updateTitles(language)
+        refreshChrome()
     }
 
     func setAppearance(_ mode: AppearanceMode) {
@@ -315,7 +358,7 @@ final class AppCoordinator: ObservableObject {
         AppDensityProfile.current = appSettings.density
     }
 
-    /// 将外观模式应用到所有已显示的 AppKit 容器（settings 窗口、菜单栏 popover、眼休遮罩）。
+    /// 将外观模式应用到设置、回顾、菜单栏弹窗和眼休遮罩。
     private func applyAppearanceAcrossWindows() {
         let mode = appSettings.appearance
         settingsWindowController.applyAppearance(mode)
@@ -335,6 +378,10 @@ final class AppCoordinator: ObservableObject {
 
     func showSettings() {
         settingsWindowController.show(coordinator: self)
+    }
+
+    func showWeeklyReview() {
+        settingsWindowController.showWeeklyReview(coordinator: self)
     }
 
     func showAbout() {
@@ -388,46 +435,31 @@ final class AppCoordinator: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([dataPaths.summariesDirectory])
     }
 
-    func regenerateCurrentMonthJournal() {
-        refreshSummaryAndJournal(for: Date())
+    func regenerateCurrentMonthJournal() async {
+        await refreshSummaryAndJournal(for: Date()).value
     }
 
     func openJournalFile(at path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    /// Builds the last `dayCount` daily summaries on demand for trend views.
-    /// Runs off the main actor because event log parsing can be heavy.
+    func loadWeeklyRhythm() async -> WeeklyRhythm {
+        // A new transition can enqueue another write while the previous one finishes.
+        while let write = pendingDataWrite { await write.value }
+        return await eventStore.loadWeeklyRhythm(endingAt: Date(), calendar: calendar, paths: dataPaths)
+    }
+
+    // EventStore already isolates file reads and aggregation from the main actor.
     func loadRecentSummaries(dayCount: Int) async -> [DailySummary] {
-        let paths = dataPaths
-        let calendar = calendar
-        return await Task.detached(priority: .userInitiated) { [eventStore] in
-            await eventStore.loadDailySummaries(
-                endingAt: Date(),
-                dayCount: dayCount,
-                calendar: calendar,
-                paths: paths
-            )
-        }.value
+        await eventStore.loadDailySummaries(endingAt: Date(), dayCount: dayCount, calendar: calendar, paths: dataPaths)
     }
 
-    /// Loads every daily summary in the given Gregorian year, keyed by `dayKey`.
-    /// Used by the year heatmap and yearly aggregate cards.
     func loadSummaries(forYear year: Int) async -> [String: DailySummary] {
-        let paths = dataPaths
-        let calendar = calendar
-        return await Task.detached(priority: .userInitiated) { [eventStore] in
-            await eventStore.loadSummaries(forYear: year, calendar: calendar, paths: paths)
-        }.value
+        await eventStore.loadSummaries(forYear: year, calendar: calendar, paths: dataPaths)
     }
 
-    /// Loads every daily summary in a specific month, keyed by `dayKey`.
     func loadSummaries(forMonth month: Int, ofYear year: Int) async -> [String: DailySummary] {
-        let paths = dataPaths
-        let calendar = calendar
-        return await Task.detached(priority: .userInitiated) { [eventStore] in
-            await eventStore.loadSummaries(forMonth: month, ofYear: year, calendar: calendar, paths: paths)
-        }.value
+        await eventStore.loadSummaries(forMonth: month, ofYear: year, calendar: calendar, paths: dataPaths)
     }
 
     func quit() {
@@ -435,18 +467,28 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func updateDataDirectory(_ url: URL, usesDefaultDirectory: Bool) {
+        flushPendingPreferenceChanges()
+        Task {
+            // Do not copy an event log while the previous directory is still receiving writes.
+            while let write = pendingDataWrite { await write.value }
+            switchDataDirectory(url, usesDefaultDirectory: usesDefaultDirectory)
+        }
+    }
+
+    private func switchDataDirectory(_ url: URL, usesDefaultDirectory: Bool) {
         let newPaths = AppPaths(applicationSupportDirectory: url)
 
         do {
-            stateStore.save(state, now: currentInstant, wallDate: Date(), paths: dataPaths)
+            stateStore.save(state, now: Self.makeInstant(), wallDate: Date(), paths: dataPaths)
             try copyExistingDataIfNeeded(to: newPaths)
 
             var settings = appSettings
             settings.customDataDirectoryPath = usesDefaultDirectory ? nil : newPaths.applicationSupportDirectory.path
             appSettings = settings
             dataPaths = newPaths
+            todaySummary = DailySummary(dayKey: WorkHoursPolicy.dayKey(Date(), calendar: calendar))
             appSettingsStore.save(settings)
-            stateStore.save(state, now: currentInstant, wallDate: Date(), paths: dataPaths)
+            stateStore.save(state, now: Self.makeInstant(), wallDate: Date(), paths: dataPaths)
             refreshSummaryAndJournal(for: Date())
         } catch {
             showDataDirectoryError(error)
@@ -469,26 +511,13 @@ final class AppCoordinator: ObservableObject {
             )
         }
 
-        try newPaths.ensureBaseDirectories()
-        guard FileManager.default.fileExists(atPath: oldRoot.path) else {
-            return
+        guard try stateStore.canUseSnapshotLocation(paths: newPaths) else {
+            throw dataDirectoryError(
+                chinese: "这个文件夹中的 state.json 无法识别为 EyePomo 快照。请另选一个文件夹，以免覆盖已有数据。",
+                english: "This folder has a state.json file that EyePomo cannot recognize. Choose another folder to keep the existing file safe."
+            )
         }
-        try copyDirectoryContents(from: oldRoot, to: newRoot)
-    }
-
-    private func copyDirectoryContents(from source: URL, to destination: URL) throws {
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let urls = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey])
-
-        for url in urls {
-            let target = destination.appendingPathComponent(url.lastPathComponent)
-            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if isDirectory {
-                try copyDirectoryContents(from: url, to: target)
-            } else if !FileManager.default.fileExists(atPath: target.path) {
-                try FileManager.default.copyItem(at: url, to: target)
-            }
-        }
+        try dataPaths.copyExistingData(to: newPaths)
     }
 
     private func isDescendant(_ child: URL, of parent: URL) -> Bool {
@@ -525,11 +554,11 @@ final class AppCoordinator: ObservableObject {
     }
 
     var appVersionString: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.1"
     }
 
     var appBuildString: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
     }
 
     private var aboutCredits: NSAttributedString {
@@ -544,19 +573,24 @@ final class AppCoordinator: ObservableObject {
 
     private func dispatch(_ event: AppEvent) {
         currentInstant = Self.makeInstant()
+        wallDate = Date()
+        let zoneChanged = calendar.timeZone != TimeZone.current
+        if zoneChanged { calendar.timeZone = .current }
+        let dayKey = WorkHoursPolicy.dayKey(wallDate, calendar: calendar)
+        let dayChanged = todaySummary.dayKey != dayKey || zoneChanged
+        if dayChanged { todaySummary = DailySummary(dayKey: dayKey) }
         let effects = AppReducer.reduce(
-            state: &state,
-            event: event,
-            now: currentInstant,
-            wallDate: Date(),
-            calendar: calendar
+            state: &state, event: event, now: currentInstant, wallDate: wallDate, calendar: calendar
         )
-        apply(effects)
+        apply(effects, refreshDay: dayChanged, rebuildingScreens: event == .system(.screensChanged))
         refreshChrome()
     }
 
-    private func apply(_ effects: [AppEffect]) {
+    private func apply(_ effects: [AppEffect], refreshDay: Bool, rebuildingScreens: Bool) {
         var pendingNotificationSoundCue: NotificationSoundCue?
+        var events: [EventEnvelope] = []
+        var journalDay: Date? = refreshDay ? wallDate : nil
+        var shouldPersist = false
 
         for effect in effects {
             switch effect {
@@ -568,21 +602,22 @@ final class AppCoordinator: ObservableObject {
                 } else {
                     eyeBreakOverlayWindowController.dismiss()
                 }
-                if state.preferences.notificationsEnabled {
+                if state.preferences.notificationsEnabled && !rebuildingScreens {
                     notificationClient.deliverOverlayNotification(
                         request,
+                        language: appSettings.language,
                         soundName: pendingNotificationSoundCue?.soundName
                     )
                     pendingNotificationSoundCue = nil
                 }
             case .showPreReminder(let request):
                 if state.preferences.notificationsEnabled {
-                    notificationClient.deliverPreReminderNotification(request)
+                    notificationClient.deliverPreReminderNotification(request, language: appSettings.language)
                 }
             case .dismissOverlay:
                 eyeBreakOverlayWindowController.dismiss()
             case .appendEvent(let event):
-                appendEventAndRefresh(event)
+                events.append(event)
                 if let cue = notificationSoundCueIfNeeded(for: event) {
                     if shouldRouteSoundThroughSystemNotifications {
                         pendingNotificationSoundCue = cue
@@ -591,21 +626,28 @@ final class AppCoordinator: ObservableObject {
                     }
                 }
             case .persistState:
-                settingsStore.save(state.preferences)
-                stateStore.save(state, now: currentInstant, wallDate: Date(), paths: dataPaths)
+                shouldPersist = true
             case .regenerateJournal(let date):
-                refreshSummaryAndJournal(for: date)
+                journalDay = date
             }
         }
 
+        if shouldPersist { settingsStore.save(state.preferences) }
+        let checkpointDue = state.pomodoro.runState == .running && currentInstant >= lastCheckpoint.adding(seconds: 30)
+        if shouldPersist || checkpointDue {
+            stateStore.save(state, now: currentInstant, wallDate: wallDate, paths: dataPaths)
+            lastCheckpoint = currentInstant
+        }
+        if let date = journalDay ?? events.last?.occurredAt {
+            refreshSummaryAndJournal(for: date, appending: events)
+        }
         if let pendingNotificationSoundCue {
             notificationClient.deliverSoundCue(pendingNotificationSoundCue)
         }
     }
 
     private func refreshChrome() {
-        currentInstant = Self.makeInstant()
-        statusItemController.update(snapshot: state.displaySnapshot(at: currentInstant))
+        statusItemController.update(snapshot: displaySnapshot)
     }
 
     private var shouldRouteSoundThroughSystemNotifications: Bool {
@@ -681,6 +723,7 @@ final class AppCoordinator: ObservableObject {
 
     private static func normalizedPreferences(_ preferences: AppPreferences) -> AppPreferences {
         var normalized = preferences
+        normalized.dailyPomodoroGoal = min(24, max(1, preferences.dailyPomodoroGoal))
         normalized.eyeBreakStartSoundName = AppSoundCatalog.normalizedBreakStartName(preferences.eyeBreakStartSoundName)
         normalized.focusStartSoundName = AppSoundCatalog.normalizedFocusStartName(preferences.focusStartSoundName)
         normalized.focusCompleteSoundName = AppSoundCatalog.normalizedFocusCompleteName(preferences.focusCompleteSoundName)
@@ -688,70 +731,43 @@ final class AppCoordinator: ObservableObject {
         return normalized
     }
 
-    private func appendEventAndRefresh(_ event: EventEnvelope) {
+    /// Each transition writes all its events in order and rebuilds derived files once.
+    @discardableResult
+    private func refreshSummaryAndJournal(for date: Date, appending events: [EventEnvelope] = []) -> Task<Void, Never> {
         let preferences = state.preferences
         let calendar = calendar
         let paths = dataPaths
-        Task { [eventStore] in
-            try? await eventStore.append(event, paths: paths)
-            let summary = try? await eventStore.regenerateJournal(for: event.occurredAt, preferences: preferences, calendar: calendar, paths: paths)
-            await MainActor.run {
-                if let summary {
-                    self.todaySummary = summary
+        let previous = pendingDataWrite
+        let writeID = UUID()
+        dataWriteID = writeID
+        let task = Task { [eventStore, weak self] in
+            await previous?.value
+            defer {
+                if self?.dataWriteID == writeID {
+                    self?.pendingDataWrite = nil
                 }
             }
-        }
-    }
-
-    private func refreshSummaryAndJournal(for date: Date) {
-        let preferences = state.preferences
-        let calendar = calendar
-        let paths = dataPaths
-        Task { [eventStore] in
-            let summary = try? await eventStore.regenerateJournal(for: date, preferences: preferences, calendar: calendar, paths: paths)
-            await MainActor.run {
-                if let summary {
-                    self.todaySummary = summary
-                }
+            do {
+                let summary = try await eventStore.regenerateJournal(
+                    for: date, preferences: preferences, calendar: calendar, paths: paths, appending: events
+                )
+                guard let self, self.dataPaths == paths, self.calendar == calendar,
+                      self.todaySummary.dayKey == summary.dayKey else { return }
+                if self.todaySummary != summary { self.todaySummary = summary }
+                self.dataError = nil
+            } catch {
+                guard let self, self.dataPaths == paths else { return }
+                self.dataError = error.localizedDescription
             }
         }
+        pendingDataWrite = task
+        return task
     }
 
     private func runUIDiagnosticsIfRequested() {
-        guard CommandLine.arguments.contains("--run-ui-diagnostics") else {
-            return
-        }
+        guard let diagnosticDataRoot else { return }
 
         Task { @MainActor in
-            let originalPreferences = state.preferences
-            let originalAppSettings = appSettings
-            let originalDataPaths = dataPaths
-            let diagnosticDataRoot = FileManager.default.temporaryDirectory
-                .appendingPathComponent("EyePomoUIDiagnostics-\(UUID().uuidString)", isDirectory: true)
-
-            dataPaths = AppPaths(applicationSupportDirectory: diagnosticDataRoot)
-            appSettings = AppSettings(
-                language: originalAppSettings.language,
-                customDataDirectoryPath: diagnosticDataRoot.path
-            )
-            try? dataPaths.ensureBaseDirectories()
-
-            @MainActor
-            func restoreDiagnosticsState() {
-                eyeBreakOverlayWindowController.dismiss()
-                eyeCareFilterController.hide()
-                discardPendingPreferenceChanges(committed: originalPreferences)
-                settingsWindowController.closeForDiagnostics()
-                state.preferences = originalPreferences
-                appSettings = originalAppSettings
-                dataPaths = originalDataPaths
-                syncAppearanceGlobals()
-                applyEyeCareFilter()
-                settingsStore.save(originalPreferences)
-                appSettingsStore.save(originalAppSettings)
-                try? FileManager.default.removeItem(at: diagnosticDataRoot)
-            }
-
             var failures: [String] = []
             print("EyePomo UI diagnostics started")
 
@@ -764,6 +780,7 @@ final class AppCoordinator: ObservableObject {
             diagnosticPreferences.eyeBreakOverlayEnabled = true
             diagnosticPreferences.notificationsEnabled = false
             diagnosticPreferences.workHoursEnabled = false
+            diagnosticPreferences.reduceFullscreenInterruptions = false
             diagnosticPreferences.eyeCareFilterStrength = 0.18
             updatePreferences(diagnosticPreferences)
             setEyeCareFilterEnabled(true)
@@ -773,6 +790,9 @@ final class AppCoordinator: ObservableObject {
             try? await Task.sleep(nanoseconds: 500_000_000)
             if !settingsWindowController.isWindowVisibleForDiagnostics {
                 failures.append("settings window did not become visible")
+            }
+            if !settingsWindowController.checkInitialFocusForDiagnostics() {
+                failures.append("settings should open without selecting a control and allow keyboard navigation")
             }
 
             let expectedPanels = max(1, NSScreen.screens.count)
@@ -786,8 +806,35 @@ final class AppCoordinator: ObservableObject {
                 failures.append("eye care filter did not hide after disabling")
             }
 
+            if !(await statusItemController.checkPopoverForDiagnostics()) {
+                failures.append("menu bar panel failed its visibility, layout or keyboard focus check")
+            }
+            if alignedFocusSeconds == nil {
+                failures.append("no eye-break-aligned focus available with the default schedule")
+            }
+            send(.focusUntilEyeBreak)
+            if focusEyeBreak != .combinedWithBreak || estimatedFocusEnd == nil {
+                failures.append("focus did not align with the scheduled eye break")
+            }
+            if !(await statusItemController.checkPopoverForDiagnostics()) {
+                failures.append("combined break panel failed its layout or keyboard focus check")
+            }
+            send(.resetPomodoro)
+            send(.startFocusOnce(minutes: 45))
+            if case .duringFocus = focusEyeBreak {
+                print("Focus timing: next eye break is visible during a 45-minute session")
+            } else {
+                failures.append("expected an upcoming eye break during a longer focus")
+            }
+            send(.resetPomodoro)
             send(.requestEyeBreakNow)
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(for: .milliseconds(1150))
+            if statusItemController.performFocusShortcut() {
+                failures.append("a focus shortcut interrupted an eye break")
+            }
+            if displaySnapshot.mode != .eyeBreak || displaySnapshot.primaryAction != .completeEyeBreak {
+                failures.append("active eye break did not take over menu controls")
+            }
             if state.presentation.activeOverlay != .eyeBreak {
                 failures.append("manual eye break did not enter active eye-break state")
             }
@@ -804,9 +851,18 @@ final class AppCoordinator: ObservableObject {
                 failures.append("eye-break overlay did not dismiss after snooze")
             }
 
-            send(.startPomodoro)
-            send(.pausePomodoro)
-            send(.resumePomodoro)
+            statusItemController.performFocusShortcut()
+            statusItemController.performFocusShortcut()
+            setSettingsLanguage(.english)
+            setFontScale(.comfortable)
+            if displaySnapshot.label(in: appSettings.language) != "Focus paused"
+                || displaySnapshot.primaryAction != .resumePomodoro {
+                failures.append("paused focus was not labeled correctly")
+            }
+            if !(await statusItemController.checkPopoverForDiagnostics()) {
+                failures.append("English panel failed its layout or keyboard focus check at the largest font size")
+            }
+            statusItemController.performFocusShortcut()
             if state.pomodoro.runState != .running || state.pomodoro.phase != .focus {
                 failures.append("pomodoro did not survive start/pause/resume diagnostics")
             }
@@ -818,7 +874,48 @@ final class AppCoordinator: ObservableObject {
             }
             send(.endPomodoroBreak)
 
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            flushPendingPreferenceChanges()
+            await pendingDataWrite?.value
+            if todaySummary.focusSessionsCompleted != 0 || todaySummary.focusMinutes != 0 {
+                failures.append("skipping a focus phase counted towards the daily goal")
+            }
+
+            // Exercise the queued JSONL write and review read in the isolated diagnostics directory.
+            let now = Date()
+            let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+            refreshSummaryAndJournal(for: now, appending: [
+                EventEnvelope(
+                    occurredAt: yesterday, timeZoneIdentifier: calendar.timeZone.identifier,
+                    kind: .pomodoroFocusCompleted(.init(durationSeconds: 900, sessionID: UUID())), source: .system
+                ),
+                EventEnvelope(
+                    occurredAt: now, timeZoneIdentifier: calendar.timeZone.identifier,
+                    kind: .eyeBreakCompleted(.init(durationSeconds: 20, trigger: "manual")), source: .system
+                )
+            ])
+            let rhythm = await loadWeeklyRhythm()
+            if rhythm.days.count != 7 || rhythm.hours.count != 24 || rhythm.activeDays != 2
+                || rhythm.totals.focusSessionsCompleted != 1 || rhythm.totals.focusMinutes != 15
+                || rhythm.totals.eyeBreaksCompleted != 1 {
+                failures.append("weekly review did not reflect the isolated focus and eye-break events")
+            }
+
+            showWeeklyReview()
+            try? await Task.sleep(for: .milliseconds(250))
+            if !settingsWindowController.isWindowVisibleForDiagnostics
+                || settingsWindowController.visibleReviewTitleForDiagnostics != "7-day review"
+                || NSApp.activationPolicy() != .regular {
+                failures.append("weekly review and settings did not open together")
+            }
+            setSettingsLanguage(.chinese)
+            settingsWindowController.closeSettingsForDiagnostics()
+            if settingsWindowController.visibleReviewTitleForDiagnostics != "7 天回顾"
+                || NSApp.activationPolicy() != .regular {
+                failures.append("weekly review did not remain active and localized after settings closed")
+            }
+            let availability = await OnDeviceReview().availability(language: .chinese)
+            print("On-device review availability (Chinese): \(availability)")
+
             let paths = dataPaths
             let logFiles = ((try? FileManager.default.contentsOfDirectory(at: paths.logsDirectory, includingPropertiesForKeys: nil)) ?? [])
                 .filter { $0.pathExtension == "jsonl" }
@@ -836,7 +933,17 @@ final class AppCoordinator: ObservableObject {
                 failures.append("no summary cache was written")
             }
 
-            restoreDiagnosticsState()
+            timer?.invalidate()
+            idleMonitor?.stop()
+            workspaceEventMonitor?.stop()
+            eyeBreakOverlayWindowController.dismiss()
+            eyeCareFilterController.hide()
+            settingsWindowController.closeForDiagnostics()
+            if NSApp.activationPolicy() != .accessory {
+                failures.append("closing the last window did not restore menu-bar-only mode")
+            }
+            await pendingDataWrite?.value
+            try? FileManager.default.removeItem(at: diagnosticDataRoot)
 
             if failures.isEmpty {
                 print("EyePomo UI diagnostics passed")
