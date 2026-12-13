@@ -1,12 +1,23 @@
 # XG Focus — 护眼与专注助手
 
+**[⬇ 下载 XG Focus 0.4.1 通用版 DMG（4.8 MB）](https://github.com/Snailclimb/xg-focus/releases/download/v0.4.1/xg-focus-v0.4.1.dmg)**　·　[版本说明](https://github.com/Snailclimb/xg-focus/releases/tag/v0.4.1)　·　[SHA-256 校验文件](https://github.com/Snailclimb/xg-focus/releases/download/v0.4.1/xg-focus-v0.4.1.dmg.sha256)
+
+支持 macOS 13 及以上版本，适用于 Apple Silicon 和 Intel Mac，无需安装 Xcode。
+
+**首次安装**　打开 DMG，把 **XG Focus.app** 拖到 **Applications（应用程序）** 文件夹。从「应用程序」打开 XG Focus，然后点击屏幕右上方的菜单栏图标。应用默认不显示在 Dock 中。
+
+> [!IMPORTANT]
+> **首次打开可能被 macOS 拦截。** 0.4.1 没有 Developer ID 发布签名，未经 Apple 公证。若提示无法验证开发者，请先[核对下载文件](#校验下载文件)。仅在确认来源可信后，前往「系统设置 → 隐私与安全性」，找到 XG Focus，点「仍要打开」，再确认「打开」。[查看 Apple 官方说明](https://support.apple.com/zh-cn/102445)
+
+## 关于 XG Focus
+
 XG Focus 是一款常驻 Mac 菜单栏的番茄钟。专注计时和眼休提醒共用一个表盘，开始前就能看出下一次眼休会不会打断这一轮。
 
 离下次眼休还有 **14 分 21 秒**，现在要开一个 25 分钟的番茄吗？
 
 你可以照常开始，中途按提醒休息眼睛。也可以点 **「专注到下次眼休」**，让这一轮在眼休时结束，把两次休息合成一次。这一轮完成后照样计入今日目标，下一轮仍是 25 分钟。
 
-支持 macOS 13 及以上版本，无需账号，记录保存在本机。你可以离线回顾过去 7 天的专注和眼休习惯，导出 Markdown 周报。支持 Apple 设备端模型的 Mac 还可以在本机生成复盘建议。
+无需账号，记录保存在本机。你可以离线回顾过去 7 天的专注和眼休习惯，导出 Markdown 周报。支持 Apple 设备端模型的 Mac 还可以在本机生成复盘建议。
 
 [安装与更新](#安装与更新) · [开始第一轮](#从菜单栏开始一轮) · [7 天回顾与 AI 复盘](#7-天回顾与-ai-复盘) · [数据存放位置](#数据放在哪里)
 
@@ -18,6 +29,26 @@ XG Focus 是一款常驻 Mac 菜单栏的番茄钟。专注计时和眼休提醒
 
 ## 安装与更新
 
+### 使用 DMG 安装或更新
+
+1. [下载 0.4.1 安装包](https://github.com/Snailclimb/xg-focus/releases/download/v0.4.1/xg-focus-v0.4.1.dmg)。如果正在运行 XG Focus 或 EyePomo，先从菜单栏退出旧版。
+2. 双击 DMG，将 `XG Focus.app` 拖入 `Applications`。如果已有同名应用，选择「替换」。
+3. 推出磁盘映像，从「应用程序」打开 XG Focus。等待眼休时菜单栏图标是一只眼睛，工作时段外会变成月亮。[找不到菜单栏图标？](#菜单栏入口提示)
+
+从 EyePomo 升级时，新版会沿用原有设置和记录。确认数据正常后，可将旧的 `EyePomo.app` 移到废纸篓。如果之前启用了登录启动，请检查系统登录项，只保留 XG Focus。
+
+### 校验下载文件
+
+将 DMG 和 [SHA-256 校验文件](https://github.com/Snailclimb/xg-focus/releases/download/v0.4.1/xg-focus-v0.4.1.dmg.sha256) 放在同一文件夹，在该目录打开终端并运行以下命令。
+
+```sh
+shasum -a 256 -c xg-focus-v0.4.1.dmg.sha256
+```
+
+显示 `xg-focus-v0.4.1.dmg: OK` 表示文件与发布版本一致。如果校验失败，请勿打开，建议从版本发布页重新下载。
+
+### 从源码安装
+
 从源码安装需要支持 Swift 6 的 Xcode，以及向 `/Applications` 写入文件的权限。在仓库根目录运行以下命令。
 
 ```sh
@@ -26,10 +57,8 @@ swift scripts/install-local.swift
 
 脚本会构建 Release 版本、验证签名并用临时数据运行界面自检。通过后会安装并启动 `/Applications/XG Focus.app`。
 
-应用默认不占用 Dock。点击屏幕右上方菜单栏里的 XG Focus 图标即可开始。等待眼休时图标是一只眼睛，工作时段外会变成月亮。[找不到菜单栏图标？](#菜单栏入口提示)
-
 <details>
-<summary>更新正在运行的应用，或从 EyePomo 升级</summary>
+<summary>用源码安装脚本更新正在运行的应用，或从 EyePomo 升级</summary>
 
 可以先从菜单栏退出应用再执行上面的命令。要让正在进行的番茄钟继续计时，请改用下面的命令。
 
