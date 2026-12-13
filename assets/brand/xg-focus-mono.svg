@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="192" viewBox="0 0 256 192" role="img" aria-labelledby="title">
+  <title id="title">XG Focus</title>
+  <path fill="none" stroke="currentColor" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"
+        d="M152.3 23.89C144.48 21.99 136.37 21 128 21C82 21 44 51 18 96C44 141 82 171 128 171C174 171 212 141 238 96C229.99 82.14 220.85 69.7 210.68 59.13"/>
+  <circle cx="185.1" cy="38" r="12.75" fill="currentColor"/>
+  <path fill="currentColor" fill-rule="evenodd" transform="translate(128 96) rotate(44.55)"
+        d="M0 -45A45 45 0 1 1 0 45A45 45 0 1 1 0 -45Z
+           M-6.5 -8.246V-28.5A6.5 6.5 0 0 1 6.5 -28.5V-8.246A10.5 10.5 0 1 1 -6.5 -8.246Z"/>
+</svg>

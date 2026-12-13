@@ -85,14 +85,8 @@ struct MenuBarPanelView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "eye")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(XGFocusTheme.tealInk)
-                .overlay {
-                    Image(systemName: "circle.fill")
-                        .font(.system(size: 8))
-                        .foregroundStyle(XGFocusTheme.tomato)
-                }
+            FocusMark()
+                .frame(width: 26, height: 19.5)
                 .accessibilityHidden(true)
             Text("XG Focus")
                 .font(AppFont.font(15, weight: .bold, design: .rounded))
@@ -353,5 +347,38 @@ struct MenuBarPanelView: View {
 
     private func localized(_ chinese: String, _ english: String) -> String {
         language == .english ? english : chinese
+    }
+}
+
+/// The 256 × 192 mark from assets/brand/xg-focus.svg, tinted with the user's palette.
+private struct FocusMark: View {
+    var body: some View {
+        let eye = XGFocusTheme.tealInk
+        let marker = XGFocusTheme.teal
+        let timer = XGFocusTheme.tomato
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 256, y: size.height / 192)
+            var outline = Path()
+            outline.move(to: CGPoint(x: 152.3, y: 23.89))
+            outline.addCurve(to: CGPoint(x: 128, y: 21),
+                             control1: CGPoint(x: 144.48, y: 21.99), control2: CGPoint(x: 136.37, y: 21))
+            outline.addCurve(to: CGPoint(x: 18, y: 96),
+                             control1: CGPoint(x: 82, y: 21), control2: CGPoint(x: 44, y: 51))
+            outline.addCurve(to: CGPoint(x: 128, y: 171),
+                             control1: CGPoint(x: 44, y: 141), control2: CGPoint(x: 82, y: 171))
+            outline.addCurve(to: CGPoint(x: 238, y: 96),
+                             control1: CGPoint(x: 174, y: 171), control2: CGPoint(x: 212, y: 141))
+            outline.addCurve(to: CGPoint(x: 210.68, y: 59.13),
+                             control1: CGPoint(x: 229.99, y: 82.14), control2: CGPoint(x: 220.85, y: 69.7))
+            context.stroke(outline, with: .color(eye),
+                           style: StrokeStyle(lineWidth: 25, lineCap: .round, lineJoin: .round))
+            context.fill(Path(ellipseIn: CGRect(x: 172.35, y: 25.25, width: 25.5, height: 25.5)), with: .color(marker))
+            context.fill(Path(ellipseIn: CGRect(x: 83, y: 51, width: 90, height: 90)), with: .color(timer))
+            var hand = Path()
+            hand.move(to: CGPoint(x: 128, y: 96))
+            hand.addLine(to: CGPoint(x: 148, y: 75.69))
+            context.stroke(hand, with: .color(.white), style: StrokeStyle(lineWidth: 13, lineCap: .round))
+            context.fill(Path(ellipseIn: CGRect(x: 117.5, y: 85.5, width: 21, height: 21)), with: .color(.white))
+        }
     }
 }

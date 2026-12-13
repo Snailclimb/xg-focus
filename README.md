@@ -1,4 +1,4 @@
-# XG Focus — 护眼与专注助手
+# <img src="assets/brand/xg-focus-app.svg" alt="" width="52" align="middle"> XG Focus — 护眼与专注助手
 
 **[⬇ 下载 XG Focus 0.4.1 通用版 DMG（4.8 MB）](https://github.com/Snailclimb/xg-focus/releases/download/v0.4.1/xg-focus-v0.4.1.dmg)**　·　[版本说明](https://github.com/Snailclimb/xg-focus/releases/tag/v0.4.1)　·　[SHA-256 校验文件](https://github.com/Snailclimb/xg-focus/releases/download/v0.4.1/xg-focus-v0.4.1.dmg.sha256)
 
